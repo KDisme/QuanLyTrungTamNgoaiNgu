@@ -179,7 +179,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const { tenantSlug, id } = useParams();
   const { user } = useAuth();
   const navigate = useNavigate();
-  const targetSlug = tenantSlug || user?.tenant_slug || 'english-ocean';
+  const targetSlug = tenantSlug || (user as any)?.tenant_slug || 'english-ocean';
 
   const goToMockExamsList = () => {
     navigate(`/${targetSlug}/student/mock-exams`, { replace: true });
