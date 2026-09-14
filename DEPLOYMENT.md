@@ -171,7 +171,7 @@ ufw status
 
 ## Seed Database
 
-Pipeline không dùng file SQL seed. Database mặc định là `db0609`, user `postgres`.
+Pipeline không dùng file SQL seed. Database mặc định là `db0709`, user `postgres`.
 
 Vì dữ liệu production hiện không cần giữ lại, có thể reset database bằng cách xóa Docker volume:
 

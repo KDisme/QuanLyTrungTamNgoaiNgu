@@ -104,7 +104,7 @@ jobs:
           FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}:${{ env.IMAGE_TAG }}
           PORT: 3001
           FRONTEND_PORT: ${{ env.FRONTEND_PORT }}
-          DB_NAME: db0609
+          DB_NAME: db0709
           DB_USER: postgres
           DB_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
@@ -154,8 +154,8 @@ jobs:
               sleep 2
             done
 
-            # Đảm bảo database tồn tại
-            docker exec quanly-postgres psql -U ${DB_USER} -tc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}'" | grep -q 1 || docker exec quanly-postgres createdb -U ${DB_USER} ${DB_NAME}
+            # Đảm bảo database tồn tại (nếu đã có sẵn do Postgres khởi tạo thì bỏ qua)
+            docker exec quanly-postgres createdb -U ${DB_USER} ${DB_NAME} 2>/dev/null || true
 
             # Fix 8: Backup DB trước khi chạy migration
             echo "💾 Backing up database before migration..."
