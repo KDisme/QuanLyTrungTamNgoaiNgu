@@ -1,9 +1,11 @@
 name: Production CI/CD
 
 on:
-  push:
+  pull_request:
     branches:
       - production
+    types:
+      - closed
   workflow_dispatch:
 
 # Fix 4: Không cho 2 deploy chạy song song trên cùng 1 server
@@ -22,6 +24,7 @@ jobs:
   docker:
     name: Build and push Docker images
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     permissions:
       contents: read
     steps:
