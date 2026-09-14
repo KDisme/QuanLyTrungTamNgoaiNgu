@@ -1,6 +1,6 @@
 # Quản Lý Trung Tâm Ngoại Ngữ
 
-Hệ thống quản lý trung tâm ngoại ngữ đa chi nhánh (multi-tenant), hỗ trợ 4 vai trò người dùng: **Admin**, **Nhân viên (Staff)**, **Giáo viên (Teacher)**, **Học viên (Student)**. Hệ thống bao gồm quản lý lớp học, lịch học, điểm danh, học phí, ngân hàng câu hỏi thi (TOEIC/VSTEP), thi thử, bài tập về nhà, thông báo và nhật ký hoạt động.
+Hệ thống quản lý trung tâm ngoại ngữ **đa chi nhánh (multi-tenant)**, hỗ trợ 4 vai trò: **Admin**, **Nhân viên (Staff)**, **Giáo viên (Teacher)**, **Học viên (Student)**. Bao gồm quản lý lớp học, lịch học, điểm danh, học phí, ngân hàng câu hỏi thi (TOEIC/VSTEP), thi thử, bài tập về nhà, thông báo và nhật ký hoạt động.
 
 ---
 
@@ -15,6 +15,7 @@ Hệ thống quản lý trung tâm ngoại ngữ đa chi nhánh (multi-tenant), 
 | Xác thực | JWT (`jsonwebtoken`), băm mật khẩu (`bcryptjs`) |
 | Biểu đồ | Recharts |
 | Upload file | Multer (lưu local `uploads/`) |
+| AI Grading | Google Gemini API (chấm Writing/Speaking VSTEP) |
 
 Dự án là **multi-tenant**: mỗi trung tâm (tenant) có `slug` riêng trong URL, ví dụ `/{tenantSlug}/admin/dashboard`. Toàn bộ dữ liệu được phân vùng theo `tenant_id`.
 
@@ -25,36 +26,39 @@ Dự án là **multi-tenant**: mỗi trung tâm (tenant) có `slug` riêng trong
 ```
 QuanLyTrungTamNgoaiNgu/
 ├── backend/
+│   ├── .env.example         # Mẫu biến môi trường — sao chép thành .env
+│   ├── server.js
 │   └── src/
-│       ├── config/          # kết nối DB, migration (*.migrate.js), config nghiệp vụ (exam.config.js...)
-│       ├── controllers/     # xử lý request/response, không chứa business logic
-│       ├── services/        # business logic chính, truy vấn DB
+│       ├── config/          # Kết nối DB, migration (*.migrate.js), exam.config.js...
+│       ├── controllers/     # Xử lý request/response, không chứa business logic
+│       ├── services/        # Business logic chính, truy vấn DB
 │       ├── middlewares/     # auth.middleware.js — xác thực, phân quyền, resolve tenant
 │       ├── routes/          # index.js — khai báo toàn bộ route theo tenant
 │       └── app.js
-└── frontend/
-    └── src/
-        ├── api.ts            # toàn bộ API client (axios instance + các nhóm API)
-        ├── App.tsx            # khai báo route theo từng portal (admin/staff/teacher/student)
-        ├── components/
-        │   ├── common/        # Modal, Badge, StatusBadge, Loading, EmptyState...
-        │   └── layout/        # Sidebar.tsx, MainLayout.tsx
-        ├── config/
-        │   └── roleConfig.ts  # điều hướng menu theo vai trò (ROLE_NAV), nhãn vai trò
-        ├── hooks/
-        │   └── useAuth.tsx    # AuthProvider, quản lý session/token/tenant
-        └── pages/
-            ├── portal/         # RoleDashboard.tsx — dashboard dùng chung cho 4 vai trò
-            ├── admin/          # trang riêng cho Admin (vd: ActivityLogPage.tsx)
-            ├── users/          # quản lý tài khoản (Admin/Staff)
-            ├── classes/        # quản lý lớp học
-            ├── schedules/      # lịch học
-            ├── attendance/     # điểm danh
-            ├── exams/          # ngân hàng câu hỏi, bộ đề, thi thử (TOEIC/VSTEP)
-            ├── homework/        # bài tập về nhà
-            ├── tuition/         # học phí
-            ├── expenses/        # chi phí
-            └── student/         # các trang riêng cho học viên
+├── frontend/
+│   └── src/
+│       ├── api.ts            # Toàn bộ API client (axios instance + các nhóm API)
+│       ├── App.tsx           # Khai báo route theo từng portal (admin/staff/teacher/student)
+│       ├── components/
+│       │   ├── common/       # Modal, Badge, StatusBadge, Loading, EmptyState...
+│       │   └── layout/       # Sidebar.tsx, MainLayout.tsx
+│       ├── config/
+│       │   └── roleConfig.ts # Điều hướng menu theo vai trò (ROLE_NAV), nhãn vai trò
+│       ├── hooks/
+│       │   └── useAuth.tsx   # AuthProvider, quản lý session/token/tenant
+│       └── pages/
+│           ├── portal/        # RoleDashboard.tsx — dashboard dùng chung cho 4 vai trò
+│           ├── admin/         # Trang riêng cho Admin (vd: ActivityLogPage.tsx)
+│           ├── users/         # Quản lý tài khoản (Admin/Staff)
+│           ├── classes/       # Quản lý lớp học
+│           ├── schedules/     # Lịch học
+│           ├── attendance/    # Điểm danh
+│           ├── exams/         # Ngân hàng câu hỏi, bộ đề, thi thử (TOEIC/VSTEP)
+│           ├── homework/      # Bài tập về nhà
+│           ├── tuition/       # Học phí
+│           ├── expenses/      # Chi phí
+│           └── student/       # Các trang riêng cho học viên
+└── db0709.sql               # Dump database mẫu
 ```
 
 ---
@@ -96,6 +100,28 @@ admin > staff > teacher > student
 - Bộ đề thi (`exam_sets`) được cấu hình theo blueprint chuẩn của từng định dạng thi (`exam.config.js`), có thể tạo tự động (`generateExamSet`) từ ngân hàng câu hỏi.
 - Kỳ thi thử (`mock_exams`) giao cho lớp/học viên, hỗ trợ giới hạn số lần làm (`attempt_limit`), chấm điểm tự động (trắc nghiệm) và chấm tay (Writing/Speaking), tính điểm theo từng kỹ năng cho VSTEP.
 
+#### Chấm AI VSTEP Writing/Speaking (Google Gemini)
+
+- Listening và Reading được chấm tự động từ đáp án trắc nghiệm.
+- Sau khi học viên nộp bài VSTEP đủ bốn kỹ năng, backend tự tạo tác vụ AI cho Writing và Speaking.
+- Writing được chấm theo 5 tiêu chí; Task 1 và Task 2 cùng thang 10, điểm Writing = Task 1 × 1/3 + Task 2 × 2/3.
+- Speaking được chấm theo Grammar, Vocabulary, Pronunciation/Intelligibility, Fluency và Content.
+- Điểm AI luôn là bản nháp — Teacher/Admin phải duyệt trước, sau đó bấm **Công bố** thì học viên mới xem được kết quả.
+- Mọi lần chấm lại được lưu trong `exam_grading_runs`; chi tiết từng tiêu chí nằm trong `exam_answer_gradings`.
+
+Cấu hình trong `backend/.env` (xem mẫu tại [`backend/.env.example`](./backend/.env.example)):
+
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_GRADING_MODEL=gemini-2.0-flash
+GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+AI_GRADING_TIMEOUT_MS=120000
+```
+
+> **Lưu ý:** Lấy API key tại [Google AI Studio](https://aistudio.google.com/apikey). **Không** commit key thật vào Git. Mỗi file ghi âm Speaking gửi trực tiếp cần nhỏ hơn khoảng 14 MB. Migration AI được chạy tự động khi backend khởi động; các file SQL nằm trong `backend/src/config/migrations/`.
+>
+> Gemini Free Tier có quota theo project/model và có thể tạm thời trả lỗi giới hạn. Dữ liệu gửi qua Free Tier có thể được Google sử dụng để cải thiện sản phẩm; không nên dùng dữ liệu thật có thông tin cá nhân nhạy cảm nếu chưa có chính sách và sự đồng ý phù hợp.
+
 ### 4.5. Bài tập về nhà (Homework)
 - Hỗ trợ 3 dạng câu hỏi: Đúng/Sai, Trắc nghiệm 4 đáp án, Tự luận.
 - Ngân hàng câu hỏi riêng cho bài tập về nhà (`homework_question_bank`), có thể chọn nhanh vào bài thay vì soạn lại.
@@ -132,52 +158,79 @@ admin > staff > teacher > student
 ## 6. Cài đặt & chạy dự án
 
 ### Yêu cầu
-- Node.js (khuyến nghị bản LTS gần nhất)
-- PostgreSQL đã cài đặt và chạy sẵn
+- Node.js >= 18 (khuyến nghị bản LTS gần nhất)
+- PostgreSQL >= 14 đã cài đặt và đang chạy
 
-### Backend
+### Bước 1 — Clone & cài phụ thuộc
+
+```bash
+git clone <repo-url>
+cd QuanLyTrungTamNgoaiNgu
+```
+
+### Bước 2 — Cấu hình môi trường Backend
 
 ```bash
 cd backend
+cp .env.example .env
+```
+
+Mở `backend/.env` và điền các giá trị thực:
+
+| Biến | Mô tả |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Thông tin kết nối PostgreSQL |
+| `JWT_SECRET` | Chuỗi bí mật ký JWT, dài ít nhất 32 ký tự |
+| `FRONTEND_URL` | URL frontend để cấu hình CORS |
+| `GEMINI_API_KEY` | API key Gemini để chấm VSTEP AI (tuỳ chọn) |
+
+### Bước 3 — Chạy Migration & khởi động Backend
+
+```bash
+# Vẫn trong thư mục backend/
 npm install
+npm run migrate   # Khởi tạo / cập nhật schema DB
+npm run dev       # Development (nodemon)
+# hoặc
+npm start         # Production
 ```
 
-Tạo file `.env` trong `backend/` với các biến môi trường cần thiết (kết nối DB, `JWT_SECRET`, `JWT_EXPIRES_IN`...).
+Server khởi động tại `http://localhost:3001` (hoặc theo `PORT` trong `.env`).
 
-Chạy migration để khởi tạo schema:
-
-```bash
-node src/config/migrate.js
-```
-
-Khởi động server:
+### Bước 4 — Khởi động Frontend
 
 ```bash
-npm start
-# hoặc dùng nodemon nếu có cấu hình dev script
-```
-
-### Frontend
-
-```bash
-cd frontend
+cd ../frontend
 npm install
 npm run dev
 ```
 
-Mặc định truy cập qua trình duyệt tại địa chỉ Vite dev server cung cấp (thường là `http://localhost:5173`), sau đó vào `/{tenantSlug}/login` để đăng nhập (tenant mặc định: `demo`).
+Truy cập `http://localhost:5173/{tenantSlug}/login` để đăng nhập (tenant mặc định: `demo`).
+
+### Import dữ liệu mẫu (tuỳ chọn)
+
+```bash
+psql -U postgres -d quanly_trungtam -f db0709.sql
+```
 
 ---
 
-## 7. Quy ước phát triển
+## 7. Biến môi trường — Tham khảo đầy đủ
+
+Xem file [`backend/.env.example`](./backend/.env.example) để biết toàn bộ các biến môi trường được hỗ trợ cùng mô tả chi tiết.
+
+---
+
+## 8. Quy ước phát triển
 
 - **Không sửa cấu trúc bảng trực tiếp qua GUI** — mọi thay đổi schema đi qua file migration (`*.migrate.js`), dùng `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ADD COLUMN IF NOT EXISTS` để migration chạy lại an toàn (idempotent).
 - **Service chứa business logic**, **Controller chỉ điều phối** request/response — không viết truy vấn SQL trực tiếp trong controller.
 - Các trường bắt buộc trên form hiển thị dấu `*` màu đỏ (`<span className="required">*</span>`), đồng bộ với điều kiện validate phía client trước khi gửi request.
 - Khi thêm hành động quan trọng mới (tạo/sửa/xoá dữ liệu nhạy cảm), cân nhắc bổ sung ghi log vào `activity_logs` thông qua `activityLogService.log(...)` (gọi không chặn luồng chính, tự bắt lỗi nội bộ).
+- **Không commit `.env`** — chỉ commit `.env.example` với giá trị placeholder.
 
 ---
 
-## 8. Giấy phép
+## 9. Giấy phép
 
 Dự án nội bộ — chưa công khai giấy phép sử dụng.
