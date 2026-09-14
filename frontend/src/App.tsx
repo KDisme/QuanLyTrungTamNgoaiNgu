@@ -38,7 +38,6 @@ import StudentAttendancePage from './pages/student/StudentAttendancePage';
 import StudentFeesPage from './pages/student/StudentFeesPage';
 import PlaceholderPage from './pages/student/PlaceholderPage';
 import NotificationsPage from './pages/student/NotificationsPage';
-import { DEFAULT_TENANT_SLUG } from './api';
 import HomeworkPreviewPage from './pages/student/HomeworkPreviewPage';
 import HomeworkFormPage from './pages/homework/HomeworkFormPage';
 import ActivityLogPage from './pages/admin/ActivityLogPage';
@@ -257,7 +256,7 @@ function AppRoutes() {
       <Route path="/" element={<LandingPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/portal/login" element={<PortalLogin />} />
-      <Route path="/portal/select" element={<Navigate to={`/${DEFAULT_TENANT_SLUG}/login`} replace />} />
+      <Route path="/portal/select" element={<Navigate to="/portal/login" replace />} />
       <Route path="/:tenantSlug/*" element={<TenantApp />} />
       <Route path="*" element={
         isAuthenticated && tenantSlug
