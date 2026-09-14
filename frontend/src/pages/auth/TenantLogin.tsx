@@ -110,18 +110,6 @@ export default function TenantLogin() {
             </button>
           </form>
 
-
-          <div style={{ marginTop: 20, padding: 12, background: '#f0fdf4', borderRadius: 8, fontSize: 12, lineHeight: 1.7 }}>
-            <strong>Tài khoản demo:</strong> demo@gmail.com / demo@123
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => { setIdentifier('demo@gmail.com'); setPassword('demo@123'); }}
-              style={{ width: '100%', justifyContent: 'center', padding: '8px', fontSize: 12, marginTop: 8 }}
-            >
-              Điền tài khoản demo
-            </button>
-          </div>
           <div style={{ textAlign: 'center', marginTop: 16, fontSize: 13, color: '#64748b' }}>
             Chưa có tài khoản?{' '}
             <Link to="/register" style={{ color: '#4f46e5', fontWeight: 600, textDecoration: 'none' }}>
