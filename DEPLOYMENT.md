@@ -1,6 +1,6 @@
 # CI/CD Production
 
-Branch deploy: `production`
+Branch deploy: `production` (trigger khi merge Pull Request vào nhánh này)
 
 Thông tin server production:
 
