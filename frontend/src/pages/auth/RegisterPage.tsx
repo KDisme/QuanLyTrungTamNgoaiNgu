@@ -372,7 +372,7 @@ export default function RegisterPage() {
 
             <div className="register-footer">
               Đã có tài khoản?{' '}
-              <Link to="/">Đăng nhập</Link>
+              <Link to="/portal/login">Đăng nhập</Link>
             </div>
           </>
         )}
