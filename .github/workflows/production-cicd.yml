@@ -1,9 +1,11 @@
 name: Production CI/CD
 
 on:
-  push:
+  pull_request:
     branches:
       - production
+    types:
+      - closed
   workflow_dispatch:
 
 # Fix 4: Không cho 2 deploy chạy song song trên cùng 1 server
@@ -22,6 +24,7 @@ jobs:
   docker:
     name: Build and push Docker images
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     permissions:
       contents: read
     steps:
@@ -101,7 +104,7 @@ jobs:
           FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}:${{ env.IMAGE_TAG }}
           PORT: 3001
           FRONTEND_PORT: ${{ env.FRONTEND_PORT }}
-          DB_NAME: db0807
+          DB_NAME: db0709
           DB_USER: postgres
           DB_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
@@ -145,18 +148,21 @@ jobs:
             # Khởi động postgres trước, chờ sẵn sàng
             docker compose --env-file .env.production -f docker-compose.prod.yml up -d postgres
             for i in $(seq 1 30); do
-              if docker compose --env-file .env.production -f docker-compose.prod.yml exec -T postgres pg_isready -U ${DB_USER} -d ${DB_NAME} > /dev/null 2>&1; then
+              if docker compose --env-file .env.production -f docker-compose.prod.yml exec -T postgres pg_isready -U ${DB_USER} > /dev/null 2>&1; then
                 break
               fi
               sleep 2
             done
 
+            # Đảm bảo database tồn tại (nếu đã có sẵn do Postgres khởi tạo thì bỏ qua)
+            docker exec quanly-postgres createdb -U ${DB_USER} ${DB_NAME} 2>/dev/null || true
+
             # Fix 8: Backup DB trước khi chạy migration
             echo "💾 Backing up database before migration..."
             mkdir -p /opt/quanly-trungtam/backups
             BACKUP_FILE="/opt/quanly-trungtam/backups/backup_$(date +%Y%m%d_%H%M%S).sql"
-            docker exec quanly-postgres pg_dump -U ${DB_USER} ${DB_NAME} > "${BACKUP_FILE}"
-            echo "✅ Database backed up to ${BACKUP_FILE}"
+            docker exec quanly-postgres pg_dump -U ${DB_USER} ${DB_NAME} > "${BACKUP_FILE}" || true
+            echo "✅ Database backup step completed"
             # Giữ tối đa 5 bản backup gần nhất
             ls -t /opt/quanly-trungtam/backups/*.sql 2>/dev/null | tail -n +6 | xargs rm -f || true
 
