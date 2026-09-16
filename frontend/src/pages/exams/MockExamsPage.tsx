@@ -33,10 +33,17 @@ const GRADING_STATUS_LABELS: Record<string, string> = {
 
 const gradingStatusLabel = (status: string) => GRADING_STATUS_LABELS[status] || status || '-';
 
+const WRITING_CRITERIA_WEIGHTS: Record<string, number> = {
+  task_fulfillment: 0.5,
+  organization: 0.1,
+  vocabulary: 0.15,
+  grammar: 0.25,
+};
+
 const DEFAULT_GRADING_CRITERIA: Record<string, any[]> = {
   Writing: [
-    ['task_fulfillment', 'Task Fulfillment'], ['organization', 'Organization'], ['vocabulary', 'Vocabulary'], ['grammar', 'Grammar'], ['mechanics', 'Mechanics'],
-  ].map(([code, label]) => ({ code, label, weight: 0.2, score: 0, feedback: '' })),
+    ['task_fulfillment', 'Task Fulfillment'], ['organization', 'Organization'], ['vocabulary', 'Vocabulary'], ['grammar', 'Grammar'],
+  ].map(([code, label]) => ({ code, label, weight: WRITING_CRITERIA_WEIGHTS[code], score: 0, feedback: '' })),
   Speaking: [
     ['grammar', 'Grammar'], ['vocabulary', 'Vocabulary'], ['pronunciation', 'Pronunciation / intelligibility'], ['fluency', 'Fluency'], ['content', 'Content'],
   ].map(([code, label]) => ({ code, label, weight: 0.2, score: 0, feedback: '' })),
@@ -252,8 +259,8 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
     const writingTask1 = questions.filter((q: any) => q.skill === 'Writing' && /task.?1/i.test(q.part || '')).map((q: any) => Number(scores[q.id] || 0));
     const writingTask2 = questions.filter((q: any) => q.skill === 'Writing' && /task.?2/i.test(q.part || '')).map((q: any) => Number(scores[q.id] || 0));
     if (writingTask1.length || writingTask2.length) {
-      const task1Score = writingTask1.length ? writingTask1.reduce((a, b) => a + b, 0) / writingTask1.length : 0;
-      const task2Score = writingTask2.length ? writingTask2.reduce((a, b) => a + b, 0) / writingTask2.length : 0;
+      const task1Score = writingTask1.length ? writingTask1.reduce((a: number, b: number) => a + b, 0) / writingTask1.length : 0;
+      const task2Score = writingTask2.length ? writingTask2.reduce((a: number, b: number) => a + b, 0) / writingTask2.length : 0;
       skillScores.Writing = {
         task1Score: Math.round(task1Score * 2) / 2,
         task2Score: Math.round(task2Score * 2) / 2,
