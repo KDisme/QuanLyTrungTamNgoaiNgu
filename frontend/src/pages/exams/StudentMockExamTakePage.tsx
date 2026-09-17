@@ -320,10 +320,9 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const answeredIds = useMemo(() => getAnsweredQuestionIds(answers, recordings), [answers, recordings]);
   // #18: answeredCount uses answerableQuestions as both numerator and denominator for consistency
   const answeredCount = answerableQuestions.filter((q: any) => answeredIds.has(Number(q.id))).length;
-  const sampleAudioUrl = useMemo(() => {
-    const listeningSection = sections.find((s: any) => s.skill === 'Listening');
-    return getSectionAudioUrl(listeningSection) || questions.map(getQuestionAudioUrl).find(Boolean) || '';
-  }, [sections, questions]);
+  // #19: Không dùng audio Listening thật của bài thi làm "audio mẫu" ở bước kiểm tra âm thanh
+  // để tránh học sinh nghe trước nội dung thi. Bước này chỉ cần test micro.
+  const sampleAudioUrl = '';
 
   const getSkillSeconds = (skill: string) => {
     if (isVstep) {
@@ -998,8 +997,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
             <div className="preflight-panel">
               <Headphones size={42} />
               <h2>Kiểm tra tai nghe và microphone</h2>
-              <p>Nghe audio mẫu, sau đó nói to rõ vào micro và nghe lại bản thu.</p>
-              {sampleAudioUrl ? <audio controls src={sampleAudioUrl} /> : <div className="alert alert-warning">Chưa có audio mẫu trong bộ đề.</div>}
+              <p>Bấm thu âm, nói to rõ vào micro rồi nghe lại bản thu để xác nhận âm thanh ổn định trước khi vào thi.</p>
               <div className="mic-test-box">
                 {micTest.status !== 'recording' ? <button className="btn btn-primary" onClick={startMicTest}><Mic size={14} /> Thu âm test micro</button> : <button className="btn btn-danger" onClick={stopMicTest}><Square size={14} /> Dừng thu</button>}
                 {micTest.url && <audio controls src={micTest.url} />}
