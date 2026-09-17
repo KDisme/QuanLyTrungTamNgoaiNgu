@@ -174,12 +174,13 @@ function responseSchema() {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['questionId', 'skill', 'transcript', 'feedback', 'criteria'],
+    required: ['questionId', 'skill', 'transcript', 'feedback', 'improvements', 'criteria'],
     properties: {
       questionId: { type: 'integer' },
       skill: { type: 'string', enum: ['Writing', 'Speaking'] },
       transcript: { type: 'string', description: 'Speaking transcript; empty string for Writing.' },
       feedback: { type: 'string' },
+      improvements: { type: 'string', description: 'Concise Vietnamese summary (2-4 concrete points) of what the student should improve next, prioritizing the weakest criterion.' },
       criteria: {
         type: 'array',
         items: {
@@ -212,7 +213,10 @@ function calculateRubricScore(skill, criteria) {
     };
   });
   const weighted = normalized.reduce((sum, item) => sum + item.score * item.weight, 0);
-  return { score: roundToHalf(weighted), criteria: normalized };
+  const score = roundToHalf(weighted);
+  // % đạt được luôn tính từ chính điểm rubric đã chấm (không nhờ AI tự tính) để đảm bảo nhất quán 1-1 với điểm.
+  const achievementPercent = Math.round((score / rubric.scale) * 1000) / 10;
+  return { score, achievementPercent, criteria: normalized };
 }
 
 function emptyGrade(item) {
@@ -221,6 +225,7 @@ function emptyGrade(item) {
     skill: item.skill,
     transcript: '',
     feedback: 'Không có nội dung trả lời nên bài được chấm 0 ở tất cả tiêu chí.',
+    improvements: 'Học viên cần nộp bài làm để được đánh giá và nhận gợi ý cải thiện.',
     criteria: RUBRIC[item.skill].criteria.map((criterion) => ({ code: criterion.code, score: 0, feedback: 'Không có câu trả lời.' })),
   };
 }
@@ -267,6 +272,7 @@ async function requestSingleGrade(item) {
               : null,
             'For Speaking, listen to the supplied audio, transcribe it faithfully including meaningful repetitions, and assess pronunciation/intelligibility and fluency from the audio.',
             'A missing or empty response must receive 0 for every criterion.',
+            'In the "improvements" field, write 2-4 short, concrete, actionable Vietnamese bullet-style sentences (separated by newlines) telling the student exactly what to work on next, prioritizing whichever criterion scored lowest. Do not repeat the per-criterion feedback verbatim; give forward-looking advice.',
             'Return concise Vietnamese feedback with concrete evidence, citing which band descriptor best matches. Do not calculate the weighted task or overall exam score.',
           ].filter(Boolean).join(' '),
           input,
@@ -444,17 +450,19 @@ class AiGradingService {
           const ai = aiByQuestion.get(item.questionId) || { criteria: [], feedback: 'AI không trả về kết quả cho bài này.' };
           const calculated = calculateRubricScore(item.skill, ai.criteria);
           const transcript = item.skill === 'Speaking' ? String(ai.transcript || item.responseText || '').trim() : null;
-          normalizedAnswers.push({ questionId: item.questionId, skill: item.skill, part: item.part, score: calculated.score, criteria: calculated.criteria, feedback: String(ai.feedback || ''), transcript });
+          const improvements = String(ai.improvements || '').trim();
+          normalizedAnswers.push({ questionId: item.questionId, skill: item.skill, part: item.part, score: calculated.score, achievementPercent: calculated.achievementPercent, criteria: calculated.criteria, feedback: String(ai.feedback || ''), improvements, transcript });
           const rawResponse = raw.responses.find((entry) => Number(entry.questionId) === item.questionId) || { model: raw.model };
           await client.query(
             `INSERT INTO exam_answer_gradings
-             (tenant_id,grading_run_id,answer_id,question_id,skill,part,source,score,criteria_scores,feedback,transcript,analysis_metadata,raw_response)
-             VALUES ($1,$2,$3,$4,$5,$6,'ai',$7,$8::jsonb,$9,$10,$11::jsonb,$12::jsonb)
+             (tenant_id,grading_run_id,answer_id,question_id,skill,part,source,score,criteria_scores,feedback,transcript,improvement_notes,achievement_percent,analysis_metadata,raw_response)
+             VALUES ($1,$2,$3,$4,$5,$6,'ai',$7,$8::jsonb,$9,$10,$11,$12,$13::jsonb,$14::jsonb)
              ON CONFLICT (grading_run_id, answer_id) DO UPDATE SET
                score=EXCLUDED.score, criteria_scores=EXCLUDED.criteria_scores, feedback=EXCLUDED.feedback,
-               transcript=EXCLUDED.transcript, analysis_metadata=EXCLUDED.analysis_metadata, raw_response=EXCLUDED.raw_response`,
+               transcript=EXCLUDED.transcript, improvement_notes=EXCLUDED.improvement_notes, achievement_percent=EXCLUDED.achievement_percent,
+               analysis_metadata=EXCLUDED.analysis_metadata, raw_response=EXCLUDED.raw_response`,
             [tenantId, run.id, item.answerId, item.questionId, item.skill, item.part, calculated.score,
-              JSON.stringify(calculated.criteria), String(ai.feedback || ''), transcript,
+              JSON.stringify(calculated.criteria), String(ai.feedback || ''), transcript, improvements, calculated.achievementPercent,
               JSON.stringify({ audioAnalyzed: !!item.recordingUrl, audioBytes: item.audioBytes || 0, audioMimeType: item.audioMimeType || null, durationSeconds: item.durationSeconds, wordCount: item.wordCount, provider: 'gemini' }),
               JSON.stringify({ responseId: rawResponse.id || null, model: rawResponse.model || raw.model, skipped: !!rawResponse.skipped })]
           );

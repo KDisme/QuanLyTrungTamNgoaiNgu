@@ -200,6 +200,12 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
                 {ans?.recording_url && <audio controls src={ans.recording_url} />}
                 <div><b>Điểm:</b> {ans?.score ?? 0}</div>
                 {getAnswerFeedback(ans) && <div style={{ marginTop: 6 }}><b>Nhận xét câu này:</b> {getAnswerFeedback(ans)}</div>}
+                {gradingsByQuestion.get(Number(q.id))?.achievement_percent != null && (
+                  <div style={{ marginTop: 6 }}><b>Mức độ đạt được:</b> {gradingsByQuestion.get(Number(q.id))?.achievement_percent}%</div>
+                )}
+                {gradingsByQuestion.get(Number(q.id))?.improvement_notes && (
+                  <div style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}><b>Cần cải thiện:</b><br />{gradingsByQuestion.get(Number(q.id))?.improvement_notes}</div>
+                )}
                 {((gradingsByQuestion.get(Number(q.id))?.criteria_scores || []) as any[]).length > 0 && (
                   <div className="table-container" style={{ marginTop: 10 }}>
                     <table><thead><tr><th>Tiêu chí</th><th>Điểm</th><th>Nhận xét</th></tr></thead><tbody>
@@ -333,6 +339,14 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
                 {ai?.transcript && <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}><b>Transcript AI:</b><br />{ai.transcript}</div>}
                 {ai?.analysis_metadata?.transcriptConfidence != null && <div style={{ marginTop: 4, fontSize: 12, color: 'var(--gray-500)' }}>Độ tin cậy phiên âm: {Math.round(Number(ai.analysis_metadata.transcriptConfidence) * 100)}%</div>}
               </div>
+              {ai?.achievement_percent != null && (
+                <div style={{ marginBottom: 10 }}><b>Mức độ đạt được (AI đánh giá):</b> {ai.achievement_percent}%</div>
+              )}
+              {ai?.improvement_notes && (
+                <div style={{ background: 'var(--yellow-50, #fffbeb)', border: '1px solid var(--yellow-200, #fde68a)', borderRadius: 10, padding: 10, marginBottom: 12, whiteSpace: 'pre-wrap' }}>
+                  <b>Cần cải thiện:</b><br />{ai.improvement_notes}
+                </div>
+              )}
               {(criteria[q.id] || []).length > 0 && (
                 <div className="table-container" style={{ marginBottom: 12 }}>
                   <table>
