@@ -229,3 +229,16 @@ export const activityLogApi = {
   getAll: (params?: object) => api.get('/activity-logs', { params }),
   getActors: () => api.get('/activity-logs/actors'),
 };
+
+export const aiGradingTrialApi = {
+  import: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return api.post('/ai-grading-trials/import', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 });
+  },
+  list: () => api.get('/ai-grading-trials'),
+  getOne: (batchId: number) => api.get(`/ai-grading-trials/${batchId}`),
+  run: (batchId: number) => api.post(`/ai-grading-trials/${batchId}/run`, {}, { timeout: 600000 }), // chấm nhiều bài, chờ lâu hơn bình thường
+  compare: (batchId: number, threshold = 0.5) => api.get(`/ai-grading-trials/${batchId}/compare`, { params: { threshold } }),
+  setTeacherScore: (rowId: number, teacherScore: number | null) => api.patch(`/ai-grading-trial-rows/${rowId}/teacher-score`, { teacherScore }),
+};

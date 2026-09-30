@@ -19,6 +19,7 @@ const { scheduleController: schedCtrl, attendanceController: attendCtrl } = requ
 const feeCtrl = require('../controllers/fee.controller');
 const dashboardCtrl = require('../controllers/dashboard.controller');
 const examCtrl = require('../controllers/exam.controller');
+const aiGradingTrialCtrl = require('../controllers/aiGradingTrial.controller');
 const homeworkCtrl = require('../controllers/homework.controller');
 const homeworkBankCtrl = require('../controllers/homeworkQuestionBank.controller');
 const homeworkAdaptiveCtrl = require('../controllers/homeworkAdaptive.controller');
@@ -44,6 +45,17 @@ const upload = multer({
 });
 const activityLogCtrl = require('../controllers/activityLog.controller');
 const authenticateStream = require('../middlewares/authenticateStream');
+
+// Upload Excel giữ trong RAM (không ghi ổ đĩa) — file thường nhỏ, chỉ dùng đọc 1 lần rồi bỏ.
+const uploadExcel = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ALLOWED_EXT = /\.(xlsx|xls)$/i;
+    if (ALLOWED_EXT.test(path.extname(file.originalname || ''))) return cb(null, true);
+    cb(Object.assign(new Error('Chỉ cho phép upload file Excel (.xlsx, .xls)'), { status: 400 }));
+  },
+});
 
 // ---- PORTAL (no tenant) ----
 router.post('/portal/find-tenant', authCtrl.portalFindTenant);
@@ -163,6 +175,14 @@ tenantRouter.patch('/mock-exam-students/:mockExamStudentId/grade', authenticate,
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/ai-grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.runAiGrading);
 tenantRouter.get('/mock-exam-students/:mockExamStudentId/grading-history', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.getGradingHistory);
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/publish-grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.publishGrade);
+
+// Thử nghiệm chấm AI hàng loạt từ file Excel (đề + bài làm), phục vụ đánh giá độ chính xác AI
+tenantRouter.post('/ai-grading-trials/import', authenticate, requireRole('admin', 'teacher'), uploadExcel.single('file'), aiGradingTrialCtrl.import);
+tenantRouter.get('/ai-grading-trials', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.list);
+tenantRouter.get('/ai-grading-trials/:batchId', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.getOne);
+tenantRouter.post('/ai-grading-trials/:batchId/run', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.run);
+tenantRouter.get('/ai-grading-trials/:batchId/compare', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.compare);
+tenantRouter.patch('/ai-grading-trial-rows/:rowId/teacher-score', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.setTeacherScore);
 
 // Dashboard
 tenantRouter.get('/dashboard', authenticate, dashboardCtrl.getStats);
