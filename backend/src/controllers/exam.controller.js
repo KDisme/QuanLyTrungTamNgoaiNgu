@@ -66,6 +66,9 @@ class ExamController {
   async getAiConfig(req, res, next) {
     try { res.json(aiGradingService.getConfig()); } catch (err) { next(err); }
   }
+  async getAiQuota(req, res, next) {
+    try { res.json(await aiGradingService.getQuotaStatus(req.tenant.id)); } catch (err) { next(err); }
+  }
 
   async uploadSubmissionRecording(req, res, next) {
     try {

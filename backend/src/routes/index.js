@@ -147,6 +147,7 @@ tenantRouter.delete('/expenses/:id', authenticate, requireRole('admin'), feeCtrl
 // Exams / Mock test module
 tenantRouter.get('/exam-formats', authenticate, examCtrl.getFormats);
 tenantRouter.get('/exam-ai-config', authenticate, requireRole('admin', 'teacher'), examCtrl.getAiConfig);
+tenantRouter.get('/exam-ai-quota', authenticate, requireRole('admin', 'teacher'), examCtrl.getAiQuota);
 tenantRouter.post('/exam-media', authenticate, requireRole('admin', 'staff', 'teacher'), upload.single('file'), examCtrl.uploadMedia);
 tenantRouter.get('/exam-question-groups', authenticate, requireRole('admin', 'staff', 'teacher'), examCtrl.listQuestionGroups);
 tenantRouter.get('/exam-questions', authenticate, requireRole('admin', 'staff', 'teacher'), examCtrl.listQuestions);

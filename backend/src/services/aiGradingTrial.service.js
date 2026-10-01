@@ -1,6 +1,6 @@
 const XLSX = require('xlsx');
 const pool = require('../config/database');
-const { gradeWritingText } = require('./aiGrading.service');
+const { gradeWritingText, reserveQuota } = require('./aiGrading.service');
 
 // Task 2 (bài luận/essay) VSTEP yêu cầu tối thiểu 250 từ, Task 1 (email/thư) tối thiểu 120 từ.
 // Suy luận số từ tối thiểu từ tên cột trong Excel để nhắc AI đánh giá đúng.
@@ -108,6 +108,7 @@ async function runBatch(tenantId, batchId) {
   let gradedCount = 0;
   for (const row of pending.rows) {
     try {
+      await reserveQuota(tenantId, 1);
       const result = await gradeWritingText({
         part: row.task_label,
         prompt: row.prompt,

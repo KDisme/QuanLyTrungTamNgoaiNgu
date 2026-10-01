@@ -389,8 +389,8 @@ tbody tr:hover td { background: var(--gray-50); }
   box-shadow: var(--shadow-lg);
 }
 
-.modal-lg { max-width: 720px; }
-.modal-xl { max-width: min(1180px, 96vw); }
+.modal-lg { max-width: min(1100px, 95vw); }
+.modal-xl { max-width: min(1400px, 97vw); }
 
 .modal-header {
   display: flex;

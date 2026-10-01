@@ -190,6 +190,7 @@ export const mockExamsApi = {
   getGradingHistory: (mockExamStudentId: number) => api.get(`/mock-exam-students/${mockExamStudentId}/grading-history`),
   publishGrade: (mockExamStudentId: number) => api.post(`/mock-exam-students/${mockExamStudentId}/publish-grade`),
   getAiConfig: () => api.get('/exam-ai-config'),
+  getAiQuota: () => api.get('/exam-ai-quota'),
 };
 
 export const homeworkApi = {
