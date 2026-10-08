@@ -136,6 +136,15 @@ export const feesApi = {
   deleteExpense: (id: number) => api.delete(`/expenses/${id}`),
 };
 
+export const payosApi = {
+  createPaymentLink: (feeItemId: number) =>
+    api.post('/payments/create-link', { feeItemId }),
+  getOrderStatus: (orderCode: number) =>
+    api.get(`/payments/status/${orderCode}`),
+  getMyOrders: (feeItemId?: number) =>
+    api.get('/payments/my-orders', { params: feeItemId ? { feeItemId } : undefined }),
+};
+
 export const dashboardApi = {
   getStats: (params?: object) => api.get('/dashboard', { params }),
 };

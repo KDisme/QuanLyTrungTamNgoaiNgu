@@ -39,6 +39,7 @@ import StudentFeesPage from './pages/student/StudentFeesPage';
 import PlaceholderPage from './pages/student/PlaceholderPage';
 import NotificationsPage from './pages/student/NotificationsPage';
 import HomeworkPreviewPage from './pages/student/HomeworkPreviewPage';
+import PaymentResultPage from './pages/student/PaymentResultPage';
 import HomeworkFormPage from './pages/homework/HomeworkFormPage';
 import ActivityLogPage from './pages/admin/ActivityLogPage';
 import BranchesPage from './pages/branches/BranchesPage';
@@ -216,6 +217,7 @@ function TenantApp() {
         <Route path="student/mock-exams" element={<RoleRoute allow={['student']}><MockExamsPage /></RoleRoute>} />
         <Route path="student/homework" element={<RoleRoute allow={['student']}><HomeworkAssignmentsPage /></RoleRoute>} />
         <Route path="student/homework/:id/preview" element={<RoleRoute allow={['student']}><HomeworkPreviewPage /></RoleRoute>} />
+        <Route path="student/payment/result" element={<RoleRoute allow={['student']}><PaymentResultPage /></RoleRoute>} />
         
         <Route path="student/my-results" element={<Navigate to="../dashboard" replace />} />
         <Route path="student/materials" element={<Navigate to="../dashboard" replace />} />

@@ -31,7 +31,7 @@ fs.mkdirSync(uploadDir, { recursive: true });
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => cb(null, uploadDir),
-    filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random()*1e9)}${path.extname(file.originalname || '')}`),
+    filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname || '')}`),
   }),
   limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
@@ -44,6 +44,7 @@ const upload = multer({
 });
 const activityLogCtrl = require('../controllers/activityLog.controller');
 const authenticateStream = require('../middlewares/authenticateStream');
+const payosCtrl = require('../controllers/payos.controller');
 
 // ---- PORTAL (no tenant) ----
 router.post('/portal/find-tenant', authCtrl.portalFindTenant);
@@ -133,6 +134,16 @@ tenantRouter.get('/expenses', authenticate, requireRole('admin', 'staff'), feeCt
 tenantRouter.post('/expenses', authenticate, requireRole('admin', 'staff'), feeCtrl.createExpense);
 tenantRouter.put('/expenses/:id', authenticate, requireRole('admin', 'staff'), feeCtrl.updateExpense);
 tenantRouter.delete('/expenses/:id', authenticate, requireRole('admin'), feeCtrl.deleteExpense);
+
+// PayOS Online Payments
+// Webhook: KHÔNG cần authenticate (PayOS server gọi trực tiếp, bảo mật bằng checksum)
+tenantRouter.post('/payments/webhook', payosCtrl.handleWebhook);
+// Student tạo link thanh toán
+tenantRouter.post('/payments/create-link', authenticate, requireRole('student'), payosCtrl.createPaymentLink);
+// Polling trạng thái đơn hàng (student hoặc admin)
+tenantRouter.get('/payments/status/:orderCode', authenticate, payosCtrl.getOrderStatus);
+// Học viên xem lịch sử đơn của mình
+tenantRouter.get('/payments/my-orders', authenticate, requireRole('student'), payosCtrl.getMyOrders);
 
 
 // Exams / Mock test module
