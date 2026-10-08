@@ -48,6 +48,10 @@ export const authApi = {
   me: () => api.get('/auth/me'),
   register: (name: string, slug: string, email: string, password: string, fullName?: string) =>
     api.post('/portal/register', { name, slug, email, password, fullName }),
+  sendOtp: (name: string, slug: string, email: string, password: string, fullName?: string) =>
+    api.post('/portal/send-otp', { name, slug, email, password, fullName }),
+  verifyOtp: (email: string, otpCode: string) =>
+    api.post('/portal/verify-otp', { email, otpCode }),
   previewSlug: (name: string) =>
     api.get('/portal/preview-slug', { params: { name } }),
 };

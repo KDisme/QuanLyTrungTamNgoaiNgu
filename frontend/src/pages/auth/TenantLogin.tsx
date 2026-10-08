@@ -138,7 +138,6 @@ export default function TenantLogin() {
               useOneTap={false}
               width="370"
               text="signin_with"
-              locale="vi"
             />
           </div>
 

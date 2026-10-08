@@ -48,6 +48,8 @@ const authenticateStream = require('../middlewares/authenticateStream');
 // ---- PORTAL (no tenant) ----
 router.post('/portal/find-tenant', authCtrl.portalFindTenant);
 router.post('/portal/register', authCtrl.registerTenant);
+router.post('/portal/send-otp', authCtrl.sendOtp);
+router.post('/portal/verify-otp', authCtrl.verifyOtp);
 router.get('/portal/preview-slug', authCtrl.previewSlug);
 
 // ---- TENANT-SCOPED ROUTES ----
