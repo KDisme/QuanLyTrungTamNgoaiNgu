@@ -1,5 +1,6 @@
 const authService = require('../services/auth.service');
 const registrationService = require('../services/registration.service');
+const googleAuthService = require('../services/googleAuth.service');
 
 class AuthController {
   // POST /api/portal/find-tenant
@@ -37,6 +38,20 @@ class AuthController {
   // GET /api/:tenantSlug/auth/me
   async me(req, res) {
     res.json({ user: req.user });
+  }
+
+  // POST /api/:tenantSlug/auth/google
+  async googleLogin(req, res, next) {
+    try {
+      const { idToken } = req.body;
+      if (!idToken) return res.status(400).json({ message: 'idToken is required' });
+
+      const result = await googleAuthService.loginWithGoogle(req.tenant.id, idToken);
+      res.json(result);
+    } catch (err) {
+      if (err.status) return res.status(err.status).json({ message: err.message });
+      next(err);
+    }
   }
 
   // POST /api/portal/register

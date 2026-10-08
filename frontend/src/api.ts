@@ -43,6 +43,8 @@ export const authApi = {
   findTenant: (email: string) => api.post('/portal/find-tenant', { email }),
   login: (tenantSlug: string, identifier: string, password: string) =>
   axios.post(`/api/${tenantSlug}/auth/login`, { identifier, password }),
+  googleLogin: (tenantSlug: string, idToken: string) =>
+    axios.post(`/api/${tenantSlug}/auth/google`, { idToken }),
   me: () => api.get('/auth/me'),
   register: (name: string, slug: string, email: string, password: string, fullName?: string) =>
     api.post('/portal/register', { name, slug, email, password, fullName }),

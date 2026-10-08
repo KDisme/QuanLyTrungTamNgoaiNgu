@@ -56,6 +56,7 @@ router.use('/:tenantSlug', resolveTenant, tenantRouter);
 
 // Auth
 tenantRouter.post('/auth/login', authCtrl.login);
+tenantRouter.post('/auth/google', authCtrl.googleLogin);
 tenantRouter.get('/auth/me', authenticate, authCtrl.me);
 
 // Users
