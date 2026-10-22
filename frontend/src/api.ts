@@ -243,3 +243,15 @@ export const aiGradingTrialApi = {
   compare: (batchId: number, threshold = 0.5) => api.get(`/ai-grading-trials/${batchId}/compare`, { params: { threshold } }),
   setTeacherScore: (rowId: number, teacherScore: number | null) => api.patch(`/ai-grading-trial-rows/${rowId}/teacher-score`, { teacherScore }),
 };
+
+// So sánh phương án chấm: từng bài / gộp N bài / gộp ZIP (đo token, thời gian, điểm từng bài)
+export type AiExperimentRequest =
+  | { method: 'pack'; packSize: number | 'all' }
+  | { method: 'zip'; codeExecution?: boolean };
+
+export const aiGradingExperimentApi = {
+  start: (batchId: number, body: AiExperimentRequest) => api.post(`/ai-grading-trials/${batchId}/experiments`, body),
+  report: (batchId: number, threshold = 0.5) => api.get(`/ai-grading-trials/${batchId}/experiments/report`, { params: { threshold } }),
+  stop: (experimentId: number) => api.post(`/ai-grading-experiments/${experimentId}/stop`, {}),
+  remove: (experimentId: number) => api.delete(`/ai-grading-experiments/${experimentId}`),
+};

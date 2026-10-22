@@ -338,9 +338,10 @@ async function gradeWritingText({ part, prompt, minimumWords, responseText }) {
     durationSeconds: 0,
     recordingUrl: null,
   };
-  const { answer } = await requestSingleGrade(item);
+  const { answer, raw } = await requestSingleGrade(item);
   const calculated = calculateRubricScore('Writing', answer.criteria);
   return {
+    usage: raw?.usage || null,
     score: calculated.score,
     achievementPercent: calculated.achievementPercent,
     criteria: calculated.criteria,
@@ -625,3 +626,7 @@ module.exports.roundToHalf = roundToHalf;
 module.exports.gradeWritingText = gradeWritingText;
 module.exports.getQuotaStatus = getQuotaStatus;
 module.exports.reserveQuota = reserveQuota;
+module.exports._internal = {
+  geminiFetch, extractResponseText, calculateRubricScore, geminiError, apiKey,
+  WRITING_BAND_GUIDE, GRADING_MODEL, GEMINI_BASE_URL,
+};

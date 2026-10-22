@@ -4,6 +4,7 @@ import {
   BarChart, Bar, Cell, Legend,
 } from 'recharts';
 import { aiGradingTrialApi } from '../../api';
+import AiGradingExperimentPanel from './AiGradingExperimentPanel';
 
 function Badge({ children, variant }: { children: React.ReactNode; variant: 'gray' | 'green' | 'red' | 'orange' | 'blue' }) {
   const colors: Record<string, string> = {
@@ -237,6 +238,8 @@ export default function AiGradingTrialPage() {
                   </div>
                 </div>
               )}
+
+              <AiGradingExperimentPanel batchId={selectedBatch.id} totalRows={selectedBatch.total_rows} />
 
               <div className="table-container">
                 <table>

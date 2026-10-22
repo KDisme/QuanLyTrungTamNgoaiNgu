@@ -20,6 +20,7 @@ const feeCtrl = require('../controllers/fee.controller');
 const dashboardCtrl = require('../controllers/dashboard.controller');
 const examCtrl = require('../controllers/exam.controller');
 const aiGradingTrialCtrl = require('../controllers/aiGradingTrial.controller');
+const aiGradingExperimentCtrl = require('../controllers/aiGradingExperiment.controller');
 const homeworkCtrl = require('../controllers/homework.controller');
 const homeworkBankCtrl = require('../controllers/homeworkQuestionBank.controller');
 const homeworkAdaptiveCtrl = require('../controllers/homeworkAdaptive.controller');
@@ -184,6 +185,13 @@ tenantRouter.get('/ai-grading-trials/:batchId', authenticate, requireRole('admin
 tenantRouter.post('/ai-grading-trials/:batchId/run', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.run);
 tenantRouter.get('/ai-grading-trials/:batchId/compare', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.compare);
 tenantRouter.patch('/ai-grading-trial-rows/:rowId/teacher-score', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.setTeacherScore);
+// So sánh phương án chấm (từng bài / gộp N bài / gộp ZIP) theo token, thời gian, điểm từng bài
+tenantRouter.post('/ai-grading-trials/:batchId/experiments', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.start);
+tenantRouter.get('/ai-grading-trials/:batchId/experiments', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.list);
+tenantRouter.get('/ai-grading-trials/:batchId/experiments/report', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.report);
+tenantRouter.get('/ai-grading-experiments/:experimentId', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.getOne);
+tenantRouter.post('/ai-grading-experiments/:experimentId/stop', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.stop);
+tenantRouter.delete('/ai-grading-experiments/:experimentId', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.remove);
 
 // Dashboard
 tenantRouter.get('/dashboard', authenticate, dashboardCtrl.getStats);
