@@ -67,11 +67,15 @@ function AddUserModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: 
     if (form.roles.length === 0) { toast.error('Vui lòng chọn ít nhất một vai trò'); return; }
     setLoading(true);
     try {
-      await usersApi.create({
+      const res = await usersApi.create({
         ...form,
-        password: form.password || 'Default@123',
+        password: form.password?.trim() || undefined,
       });
-      toast.success('Tạo tài khoản thành công');
+      if (res.data?.temporaryPassword) {
+        toast.success(`Tạo tài khoản thành công! Mật khẩu tạm thời: ${res.data.temporaryPassword}`, { duration: 10000 });
+      } else {
+        toast.success('Tạo tài khoản thành công');
+      }
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -264,10 +268,10 @@ function AddUserModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: 
         <div>
           <div className="form-group">
             <label className="form-label">Mật khẩu</label>
-            <input className="form-input" type="password" placeholder="Để trống sẽ dùng Default@123"
+            <input className="form-input" type="password" placeholder="Để trống sẽ tự động sinh mật khẩu an toàn"
               value={form.password}
               onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
-            <div className="form-hint">Mật khẩu mặc định: Default@123</div>
+            <div className="form-hint">Nếu để trống, hệ thống sẽ tự sinh mật khẩu ngẫu nhiên an toàn</div>
           </div>
         </div>
       )}

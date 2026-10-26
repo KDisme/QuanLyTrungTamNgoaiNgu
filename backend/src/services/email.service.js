@@ -11,16 +11,13 @@ class EmailService {
     const apiKey = process.env.SENDGRID_API_KEY;
     const fromEmail = process.env.SENDGRID_FROM_EMAIL || 'noreply@yourdomain.com';
 
-    // Log ra console để tiện theo dõi và test trong lúc phát triển
-    console.log(`\n========================================`);
-    console.log(`📩 [OTP EMAIL SENDER]`);
-    console.log(`➡️ To: ${toEmail}`);
-    console.log(`🏫 Center: ${tenantName}`);
-    console.log(`🔑 OTP Code: ${otpCode}`);
-    console.log(`========================================\n`);
+    // Chỉ log ra console nếu đang trong môi trường local development và có cờ DEBUG_LOG_OTP
+    if (process.env.NODE_ENV !== 'production' && process.env.DEBUG_LOG_OTP === 'true') {
+      console.log(`[DEV OTP] To: ${toEmail} | Code: ${otpCode}`);
+    }
 
     if (!apiKey || apiKey.startsWith('SG.your_') || apiKey === 'your_sendgrid_api_key_here') {
-      console.warn('⚠️ [SendGrid] SENDGRID_API_KEY chưa được thiết lập hợp lệ trong .env. OTP đã được log ở terminal trên.');
+      console.warn('⚠️ [SendGrid] SENDGRID_API_KEY chưa được thiết lập hợp lệ trong .env.');
       return;
     }
 

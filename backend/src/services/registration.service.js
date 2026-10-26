@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const pool = require('../config/database');
 const emailService = require('./email.service');
@@ -24,10 +25,13 @@ function slugify(text) {
     .replace(/^-|-$/g, '');              // Cắt gạch ngang đầu/cuối
 }
 
-/** Sinh mã OTP 6 chữ số ngẫu nhiên */
+// H1 FIX: Dùng crypto.randomInt thay Math.random() — đảm bảo tính ngẫu nhiên mật mã
+/** Sinh mã OTP 6 chữ số ngẫu nhiên (cryptographically secure) */
 function generateOtpCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  // crypto.randomInt(min, max) — KHÔNG bao gồm max, khoảng [100000, 1000000)
+  return String(crypto.randomInt(100000, 1000000));
 }
+
 
 class RegistrationService {
   /**

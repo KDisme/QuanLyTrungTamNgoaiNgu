@@ -37,6 +37,12 @@ class PayosController {
       const orderCode = parseInt(req.params.orderCode);
       const order = await payosService.getOrderStatus(req.tenant.id, orderCode);
       if (!order) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
+      // C4 FIX: Chặn học viên xem đơn của học viên khác
+      const roles = req.user?.roles || [];
+      const isPrivileged = roles.includes('admin') || roles.includes('staff');
+      if (!isPrivileged && order.studentId !== req.user.id) {
+        return res.status(403).json({ message: 'Bạn không có quyền truy cập đơn hàng này' });
+      }
       res.json(order);
     } catch (err) {
       next(err);

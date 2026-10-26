@@ -138,9 +138,14 @@ function safeRecordingPath(recordingUrl) {
   if (!recordingUrl) return null;
   const filename = path.basename(String(recordingUrl).split('?')[0]);
   if (!filename) return null;
-  const candidate = path.join(__dirname, '../../uploads/exams', filename);
-  return fs.existsSync(candidate) ? candidate : null;
+  // N2 FIX: Tìm trong uploads/recordings/ trước (bản ghi âm mới)
+  // rồi fallback sang uploads/exams/ để tương thích với dữ liệu cũ
+  const candidateRecordings = path.join(__dirname, '../../uploads/recordings', filename);
+  if (fs.existsSync(candidateRecordings)) return candidateRecordings;
+  const candidateExams = path.join(__dirname, '../../uploads/exams', filename);
+  return fs.existsSync(candidateExams) ? candidateExams : null;
 }
+
 
 function audioMimeType(filePath) {
   const extension = path.extname(filePath).toLowerCase();

@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { LogOut, KeyRound } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { notificationsApi } from '../../api';
 import { useUnreadNotificationCount } from '../../hooks/useUnreadNotificationCount';
 import { useNotificationStream } from '../../hooks/useNotificationStream';
 import { getPrimaryRole, ROLE_LABELS, ROLE_NAV, ROLE_PORTAL_NAMES } from '../../config/roleConfig';
+import { ChangePasswordModal } from '../common';
 
 function getInitials(name: string) {
   return name.split(' ').filter(Boolean).map(w => w[0]).slice(-2).join('').toUpperCase();
@@ -24,6 +25,7 @@ export default function Sidebar() {
   const role = getPrimaryRole(user?.roles);
   const navGroups = ROLE_NAV[role];
   const [unreadCount, setUnreadCount] = useUnreadNotificationCount();
+  const [showChangePassword, setShowChangePassword] = useState(false);
 
   // useEffect(() => {
   //   const hasNotificationsNav = navGroups.some((group) => group.items.some((item) => item.to.endsWith('notifications')));
@@ -111,6 +113,40 @@ export default function Sidebar() {
         </div>
         <button
           type="button"
+          onClick={() => setShowChangePassword(true)}
+          style={{
+            marginTop: 8,
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            padding: '7px 10px',
+            borderRadius: 6,
+            border: '1px solid rgba(255,255,255,0.12)',
+            background: 'rgba(255,255,255,0.06)',
+            color: '#cbd5e1',
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)';
+            e.currentTarget.style.borderColor = 'rgba(59, 130, 246, 0.4)';
+            e.currentTarget.style.color = '#bfdbfe';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = 'rgba(255,255,255,0.06)';
+            e.currentTarget.style.borderColor = 'rgba(255,255,255,0.12)';
+            e.currentTarget.style.color = '#cbd5e1';
+          }}
+        >
+          <KeyRound size={13} />
+          Đổi mật khẩu
+        </button>
+        <button
+          type="button"
           onClick={handleLogout}
           style={{
             marginTop: 8,
@@ -144,6 +180,7 @@ export default function Sidebar() {
           Đổi trung tâm khác (Portal)
         </button>
       </div>
+      <ChangePasswordModal isOpen={showChangePassword} onClose={() => setShowChangePassword(false)} />
     </aside>
   );
 }

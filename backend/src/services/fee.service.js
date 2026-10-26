@@ -1,5 +1,7 @@
 const pool = require('../config/database');
 const activityLogService = require('./activityLog.service');
+const { assertBelongsToTenant, assertSingleBelongsToTenant } = require('../utils/tenantGuard');
+
 
 class FeeService {
   // ---- FEE TEMPLATES ----
@@ -31,7 +33,9 @@ class FeeService {
 
   // ---- FEE COLLECTIONS ----
   async getCollections(tenantId, { classId, status, page = 1, limit = 50 } = {}) {
-    const offset = (page - 1) * limit;
+    const safePage = Math.max(parseInt(page, 10) || 1, 1);
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 100);
+    const offset = (safePage - 1) * safeLimit;
     const conditions = ['fc.tenant_id = $1'];
     const params = [tenantId];
     let idx = 2;
@@ -68,10 +72,10 @@ class FeeService {
        GROUP BY fc.id, ft.name, ft.amount
        ORDER BY fc.created_at DESC
        LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...params, limit, offset]
+      [...params, safeLimit, offset]
     );
 
-    return { total: parseInt(countResult.rows[0].count), page, limit, collections: result.rows };
+    return { total: parseInt(countResult.rows[0].count), page: safePage, limit: safeLimit, collections: result.rows };
   }
 
   async getCollectionById(tenantId, collectionId) {
@@ -179,6 +183,17 @@ class FeeService {
       );
       const collection = result.rows[0];
 
+      // C4 FIX: Kiểm tra classIds và studentIds phải thuộc tenant trước khi insert
+      if (feeTemplateId) {
+        await assertSingleBelongsToTenant(client, 'fee_templates', feeTemplateId, tenantId);
+      }
+      if (classIds && classIds.length > 0) {
+        await assertBelongsToTenant(client, 'classes', classIds, tenantId);
+      }
+      if (studentIds && studentIds.length > 0) {
+        await assertBelongsToTenant(client, 'users', studentIds, tenantId);
+      }
+
       for (const classId of (classIds || [])) {
         await client.query(
           'INSERT INTO fee_collection_classes (tenant_id, collection_id, class_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
@@ -272,13 +287,42 @@ class FeeService {
   }
 
   async closeCollection(tenantId, collectionId) {
-    const result = await pool.query(
-      `UPDATE fee_collections SET status='closed', closed_at=NOW(), updated_at=NOW()
-       WHERE id=$1 AND tenant_id=$2 AND status='active' RETURNING *`,
-      [collectionId, tenantId]
-    );
-    if (!result.rows.length) throw new Error('Không thể đóng đợt thu này');
-    return result.rows[0];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const colRes = await client.query(
+        `SELECT * FROM fee_collections WHERE id=$1 AND tenant_id=$2 AND status='active' FOR UPDATE`,
+        [collectionId, tenantId]
+      );
+      if (!colRes.rows.length) throw new Error('Không thể đóng đợt thu này');
+
+      // M5 FIX: Snapshot số tiền nợ còn lại tại thời điểm đóng
+      // Đảm bảo báo cáo công nợ lịch sử không bị sai khi amount_due thay đổi sau này
+      await client.query(
+        `UPDATE fee_collection_items
+         SET debt_at_close = GREATEST(0, amount_due - amount_paid),
+             updated_at = NOW()
+         WHERE collection_id = $1
+           AND tenant_id = $2
+           AND status IN ('pending', 'partial')`,
+        [collectionId, tenantId]
+      );
+
+      const result = await client.query(
+        `UPDATE fee_collections SET status='closed', closed_at=NOW(), updated_at=NOW()
+         WHERE id=$1 AND tenant_id=$2 RETURNING *`,
+        [collectionId, tenantId]
+      );
+
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async cancelCollection(tenantId, collectionId) {
@@ -292,11 +336,12 @@ class FeeService {
   }
 
   // ---- TRANSACTIONS ----
-  async recordPayment(tenantId, itemId, data, userId, user) {
+  async recordPayment(tenantId, itemId, data, userId, user, existingClient = null) {
     const { amount, paymentMethod = 'cash', note, paidDate } = data;
-    const client = await pool.connect();
+    const client = existingClient || await pool.connect();
+    const isExternalTx = !!existingClient;
     try {
-      await client.query('BEGIN');
+      if (!isExternalTx) await client.query('BEGIN');
 
       const itemCheck = await client.query(
         `SELECT fci.*, fc.status as collection_status
@@ -307,7 +352,7 @@ class FeeService {
       );
       if (!itemCheck.rows.length) throw new Error('Không tìm thấy khoản thu');
       const item = itemCheck.rows[0];
-      if (item.collection_status !== 'active') throw new Error('Đợt thu chưa được kích hoạt');
+      if (!['active', 'closed'].includes(item.collection_status)) throw new Error('Đợt thu chưa được kích hoạt hoặc đã bị hủy');
       if (parseFloat(amount) <= 0) throw new Error('Số tiền không hợp lệ');
       // Chặn thu vượt khoản phải nộp
       const remaining = parseFloat(item.amount_due) - parseFloat(item.amount_paid);
@@ -334,7 +379,7 @@ class FeeService {
         [amount, itemId]
       );
 
-      await client.query('COMMIT');
+      if (!isExternalTx) await client.query('COMMIT');
 
       const studentInfo = await pool.query(
         `SELECT u.full_name, fc.name AS collection_name
@@ -357,10 +402,10 @@ class FeeService {
 
       return { transaction: txResult.rows[0], item: itemResult.rows[0] };
     } catch (err) {
-      await client.query('ROLLBACK');
+      if (!isExternalTx) await client.query('ROLLBACK');
       throw err;
     } finally {
-      client.release();
+      if (!isExternalTx) client.release();
     }
   }
 
@@ -502,22 +547,22 @@ class FeeService {
            COUNT(DISTINCT CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 31 AND 60 THEN fci.student_id END) as days_31_60,
            COUNT(DISTINCT CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 61 AND 90 THEN fci.student_id END) as days_61_90,
            COUNT(DISTINCT CASE WHEN CURRENT_DATE - fc.due_date > 90 THEN fci.student_id END) as days_90_plus,
-           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 1 AND 30 THEN fci.amount_due - fci.amount_paid ELSE 0 END),0) as amt_1_30,
-           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 31 AND 60 THEN fci.amount_due - fci.amount_paid ELSE 0 END),0) as amt_31_60,
-           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 61 AND 90 THEN fci.amount_due - fci.amount_paid ELSE 0 END),0) as amt_61_90,
-           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date > 90 THEN fci.amount_due - fci.amount_paid ELSE 0 END),0) as amt_90_plus,
+           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 1 AND 30 THEN (CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END) ELSE 0 END),0) as amt_1_30,
+           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 31 AND 60 THEN (CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END) ELSE 0 END),0) as amt_31_60,
+           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date BETWEEN 61 AND 90 THEN (CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END) ELSE 0 END),0) as amt_61_90,
+           COALESCE(SUM(CASE WHEN CURRENT_DATE - fc.due_date > 90 THEN (CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END) ELSE 0 END),0) as amt_90_plus,
            COUNT(DISTINCT fci.student_id) as total_students_in_debt,
-           COALESCE(SUM(fci.amount_due - fci.amount_paid),0) as total_debt,
+           COALESCE(SUM(CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END),0) as total_debt,
            COUNT(DISTINCT fci.id) as total_overdue_items
          FROM fee_collection_items fci
          JOIN fee_collections fc ON fc.id = fci.collection_id
          WHERE fci.tenant_id=$1 AND fci.status IN ('pending','partial')
-           AND fc.status='active' AND fc.due_date < CURRENT_DATE`,
+           AND fc.status IN ('active', 'closed') AND fc.due_date < CURRENT_DATE`,
         [tenantId]
       ),
       pool.query(
         `SELECT u.full_name, sp.student_code,
-                SUM(fci.amount_due - fci.amount_paid) as debt_amount,
+                SUM(CASE WHEN fc.status='closed' THEN COALESCE(fci.debt_at_close, fci.amount_due - fci.amount_paid) ELSE fci.amount_due - fci.amount_paid END) as debt_amount,
                 COUNT(*) as overdue_collections,
                 MAX(CURRENT_DATE - fc.due_date) as max_overdue_days
          FROM fee_collection_items fci
@@ -525,7 +570,7 @@ class FeeService {
          JOIN users u ON u.id = fci.student_id
          LEFT JOIN student_profiles sp ON sp.user_id = u.id
          WHERE fci.tenant_id=$1 AND fci.status IN ('pending','partial')
-           AND fc.status='active' AND fc.due_date < CURRENT_DATE
+           AND fc.status IN ('active', 'closed') AND fc.due_date < CURRENT_DATE
          GROUP BY u.full_name, sp.student_code
          ORDER BY debt_amount DESC LIMIT 10`,
         [tenantId]

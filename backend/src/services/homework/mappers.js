@@ -16,6 +16,35 @@ function camelQuestion(row) {
   } : row;
 }
 
+/**
+ * C3 FIX: DTO riêng cho học viên — KHÔNG trả về correct_answer, metadata, isCorrect
+ * trừ khi bài đã được nộp VÀ assignment cấu hình show_answers_after_submit=true.
+ *
+ * @param {object} row  - DB row từ homework_assignment_questions
+ * @param {boolean} canRevealAnswers - true khi học viên đã submit và được xem đáp án
+ */
+function camelQuestionForStudent(row, canRevealAnswers = false) {
+  if (!row) return row;
+  // Các trường nhạy cảm KHÔNG được gửi cho học viên khi đang làm bài
+  // eslint-disable-next-line no-unused-vars
+  const { correct_answer, metadata, ...safeRow } = row;
+  return {
+    ...safeRow,
+    questionType: row.question_type,
+    questionText: row.question_text,
+    helpText: row.help_text,
+    isRequired: row.is_required,
+    orderNumber: row.order_number,
+    assignmentId: row.assignment_id,
+    questionCount: row.question_count,
+    options: toJson(row.options, []),
+    // metadata và correct_answer chỉ trả về khi được phép
+    metadata: canRevealAnswers ? toJson(row.metadata, {}) : {},
+    correctAnswer: canRevealAnswers ? row.correct_answer : null,
+  };
+}
+
+
 function camelAssignment(row) {
   if (!row) return row;
   const { password_hash, ...safeRow } = row;
@@ -102,7 +131,8 @@ function normalizeQuestions(questions = []) {
 
 module.exports = {
   camelQuestion,
+  camelQuestionForStudent,
   camelAssignment,
   camelStudent,
   normalizeQuestions,
-};
+};

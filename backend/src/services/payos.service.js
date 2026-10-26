@@ -134,40 +134,75 @@ class PayosService {
   }
 
   /**
-   * Helper: Đánh dấu đơn hàng là đã thanh toán và ghi nhận vào hệ thống học phí
+   * H8 FIX: Đánh dấu đơn hàng là đã thanh toán và ghi nhận vào hệ thống học phí trong CÙNG 1 TRANSACTION
    */
   async _markOrderAsPaid(order, amount, orderCode) {
-    // 1. Cập nhật bảng payment_orders
-    await pool.query(
-      `UPDATE payment_orders SET status='paid', paid_at=NOW(), updated_at=NOW() WHERE id=$1`,
-      [order.id]
-    );
-
-    // 2. Kiểm tra xem khoản thu trong fee_collection_items đã được ghi nhận chưa
-    const checkItem = await pool.query(
-      `SELECT status, amount_due, amount_paid FROM fee_collection_items WHERE id = $1`,
-      [order.fee_item_id]
-    );
-    if (checkItem.rows.length && checkItem.rows[0].status === 'paid') {
-      return; // Đã ghi nhận rồi
-    }
-
-    // 3. Ghi nhận thanh toán vào hệ thống học phí (fee_collection_items & fee_transactions)
+    const client = await pool.connect();
     try {
-      await feeService.recordPayment(
-        order.tenant_id,
-        order.fee_item_id,
-        {
-          amount: parseFloat(amount),
-          paymentMethod: 'transfer',
-          note: `Thanh toán online qua PayOS (VietQR) - Mã đơn: ${orderCode}`,
-          paidDate: new Date().toISOString().split('T')[0],
-        },
-        order.student_id,
-        { id: order.student_id, roles: ['student'], full_name: 'Học viên' }
+      await client.query('BEGIN');
+
+      // Khóa đơn hàng FOR UPDATE để tránh race-condition giữa webhook và polling
+      const orderLock = await client.query(
+        'SELECT * FROM payment_orders WHERE id=$1 FOR UPDATE',
+        [order.id]
       );
+      if (!orderLock.rows.length) {
+        await client.query('ROLLBACK');
+        return;
+      }
+      if (orderLock.rows[0].status === 'paid') {
+        await client.query('COMMIT');
+        return; // Đã xử lý rồi
+      }
+
+      // R3 FIX: Xử lý thu một phần / thu thừa an toàn, không rollback làm kẹt đơn hàng
+      const paidAmount = parseFloat(amount);
+      const expectedAmount = parseFloat(order.amount);
+      let orderStatus = 'paid';
+
+      if (paidAmount < expectedAmount - 1) {
+        orderStatus = 'underpaid';
+        console.warn(`[PayOS] Đơn ${orderCode} thanh toán thiếu (${paidAmount} / ${expectedAmount})`);
+      } else if (paidAmount > expectedAmount + 1) {
+        orderStatus = 'overpaid';
+        console.log(`[PayOS] Đơn ${orderCode} thanh toán thừa (${paidAmount} / ${expectedAmount})`);
+      }
+
+      // 1. Cập nhật bảng payment_orders
+      await client.query(
+        `UPDATE payment_orders SET status=$1, paid_at=NOW(), updated_at=NOW() WHERE id=$2`,
+        [orderStatus, order.id]
+      );
+
+      // 2. Ghi nhận thanh toán vào hệ thống học phí trong CÙNG transaction
+      const checkItem = await client.query(
+        `SELECT status, amount_due, amount_paid FROM fee_collection_items WHERE id = $1 FOR UPDATE`,
+        [order.fee_item_id]
+      );
+      if (checkItem.rows.length) {
+        // 3. Ghi nhận thanh toán vào hệ thống học phí trong CÙNG transaction
+        await feeService.recordPayment(
+          order.tenant_id,
+          order.fee_item_id,
+          {
+            amount: paidAmount,
+            paymentMethod: 'transfer',
+            note: `Thanh toán online qua PayOS (VietQR) - Mã đơn: ${orderCode}${orderStatus === 'underpaid' ? ' (Thanh toán một phần)' : ''}`,
+            paidDate: new Date().toISOString().split('T')[0],
+          },
+          order.student_id,
+          { id: order.student_id, roles: ['student'], full_name: 'Học viên' },
+          client
+        );
+      }
+
+      await client.query('COMMIT');
     } catch (err) {
-      console.error(`[PayOS] Lỗi khi ghi nhận recordPayment cho đơn ${orderCode}:`, err.message);
+      await client.query('ROLLBACK');
+      console.error(`[PayOS] Lỗi khi xử lý atomic _markOrderAsPaid cho đơn ${orderCode}:`, err.message);
+      throw err;
+    } finally {
+      client.release();
     }
   }
 
@@ -235,6 +270,7 @@ class PayosService {
     return {
       orderId: order.id,
       orderCode: order.order_code,
+      studentId: order.student_id,
       feeItemId: order.fee_item_id,
       amount: order.amount,
       status: order.status,

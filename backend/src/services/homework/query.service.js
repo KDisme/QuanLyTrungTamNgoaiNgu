@@ -1,9 +1,10 @@
 const pool = require('../../config/database');
 const bcrypt = require('bcryptjs');
 const { toInt, isTeacherOnly, isStudentOnly } = require('./utils');
-const { camelQuestion, camelAssignment, camelStudent } = require('./mappers');
+const { camelQuestion, camelQuestionForStudent, camelAssignment, camelStudent } = require('./mappers');
 const { ensureStudentHomeworkAssignments } = require('./db-helpers');
 const { applyQuestionShuffle } = require('./shuffle');
+
 
 module.exports = {
   async listAssignments(tenantId, user, { search, status, page = 1, limit = 20 }) {
@@ -203,9 +204,13 @@ module.exports = {
         }
       }
 
-      if (!canRevealAnswers) {
-        questions = questions.map((question) => ({ ...question, correctAnswer: null }));
+      // C3 FIX: Dùng DTO riêng cho học viên thay vì chỉ gán correctAnswer: null
+      // camelQuestion() vẫn giữ correct_answer snake_case → học viên thấy qua DevTools
+      // camelQuestionForStudent() strip hoàn toàn correct_answer, metadata khi chưa reveal
+      if (isStudentOnly(user)) {
+        questions = questions.map((row) => camelQuestionForStudent(row, canRevealAnswers));
       }
+      // (non-student đã được map bằng camelQuestion() ở dòng 174 — giữ nguyên)
 
       if (mySubmission && assignment.shuffle_questions) {
         questions = await applyQuestionShuffle({ pool, tenantId, questions, mySubmission });

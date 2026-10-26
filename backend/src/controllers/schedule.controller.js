@@ -128,7 +128,18 @@ class AttendanceController {
          ORDER BY u.full_name`,
         [scheduleId, req.tenant.id]
       );
-      res.json(result.rows);
+      // H6 FIX: Chỉ admin, staff và giáo viên mới được thấy phone/dob của học viên
+      const roles = req.user?.roles || [];
+      const isPrivileged = roles.includes('admin') || roles.includes('staff') || roles.includes('teacher');
+      const safeRows = result.rows.map((r) => {
+        if (!isPrivileged) {
+          const { phone, date_of_birth, ...rest } = r;
+          return rest;
+        }
+        return r;
+      });
+
+      res.json(safeRows);
     } catch (err) { next(err); }
   }
 
@@ -156,9 +167,13 @@ class AttendanceController {
           await client.query('ROLLBACK');
           return res.status(422).json({ message: 'Không thể điểm danh buổi học đã bị hủy' });
         }
-        // Không điểm danh buổi trong tương lai
-        const today = new Date().toISOString().split('T')[0];
-        if (String(schedule.session_date).substring(0, 10) > today) {
+        // H6 FIX: Dùng múi giờ Việt Nam (Asia/Ho_Chi_Minh) để so sánh ngày
+        const todayVn = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+        const sessionDateStr = schedule.session_date instanceof Date
+          ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(schedule.session_date)
+          : String(schedule.session_date).substring(0, 10);
+
+        if (sessionDateStr > todayVn) {
           await client.query('ROLLBACK');
           return res.status(422).json({ message: 'Không thể điểm danh buổi học trong tương lai' });
         }
@@ -168,7 +183,14 @@ class AttendanceController {
           return res.status(422).json({ message: 'Vui lòng cung cấp danh sách điểm danh' });
         }
 
+        const VALID_ATTENDANCE_STATUSES = ['present', 'absent', 'late', 'excused'];
+
         for (const rec of records) {
+          if (!VALID_ATTENDANCE_STATUSES.includes(rec.status)) {
+            const err = new Error(`Trạng thái điểm danh "${rec.status}" không hợp lệ. Cho phép: ${VALID_ATTENDANCE_STATUSES.join(', ')}`);
+            err.code = 'INVALID_ATTENDANCE_STATUS';
+            throw err;
+          }
           const memberResult = await client.query(
             `SELECT 1 FROM class_students
              WHERE tenant_id=$1 AND class_id=$2 AND student_id=$3 AND status='active'
@@ -202,7 +224,7 @@ class AttendanceController {
         client.release();
       }
     } catch (err) {
-      if (err.code === 'INVALID_ATTENDANCE_STUDENT') return res.status(422).json({ message: err.message });
+      if (err.code === 'INVALID_ATTENDANCE_STUDENT' || err.code === 'INVALID_ATTENDANCE_STATUS') return res.status(422).json({ message: err.message });
       next(err);
     }
   }
