@@ -1,0 +1,20 @@
+
+===== KẾT QUẢ A-run1 (điền vào bảng bài báo) =====
+VU: 50 | ramp-up: none | think-time: none | iterations/VU: 1
+Phiên hoàn tất        : 27 / 50  (session_completed = 54.0%)
+HTTP error rate       : 9.62%
+Mean                  : 1.041 s
+Median / P90 / P95    : 0.698 s / 2.515 s / 2.811 s
+Max                   : 2.900 s
+Throughput            : 32.42 requests/s
+Total HTTP requests   : 239
+Test duration         : 7.4 s
+
+--- Theo từng bước (avg / med / p95 / max) ---
+login         : 2.614 s / 2.514 s / 2.865 s / 2.900 s
+list_exams    : 0.057 s / 0.045 s / 0.152 s / 0.189 s
+load_exam     : 0.119 s / 0.103 s / 0.215 s / 0.228 s
+start_attempt : 0.109 s / 0.107 s / 0.193 s / 0.223 s
+autosave      : 1.561 s / 1.582 s / 2.100 s / 2.104 s
+submit        : 0.788 s / 0.706 s / 1.088 s / 1.092 s
+verify_result : 0.176 s / 0.222 s / 0.250 s / 0.259 s
