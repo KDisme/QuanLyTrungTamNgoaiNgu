@@ -29,7 +29,7 @@ class GoogleAuthService {
 
     if (!result.rows.length) {
       throw Object.assign(
-        new Error('Email Google chưa được đăng ký trong trung tâm này'),
+        new Error('Học viên không tồn tại trong hệ thống. Vui lòng liên hệ chủ trung tâm để được tạo tài khoản.'),
         { status: 404 }
       );
     }

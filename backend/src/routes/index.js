@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const {
   resolveTenant,
   authenticate,
@@ -69,7 +69,13 @@ const activityLogCtrl = require('../controllers/activityLog.controller');
 const authenticateStream = require('../middlewares/authenticateStream');
 const payosCtrl = require('../controllers/payos.controller');
 
-// ─── H1 & R2 FIX: Rate limiters tách riêng từng endpoint, key theo IP + Email ────────
+// ─── H1 & R2 FIX: Rate limiters tách riêng từng endpoint, key theo IP (chuẩn hóa IPv6) + Email ───
+const buildIpAccountKey = (extractAccount) => (req) => {
+  const clientIp = req.ip ? ipKeyGenerator(req.ip) : 'ip';
+  const account = String(extractAccount(req) || '').trim().toLowerCase();
+  return `${clientIp}_${account}`;
+};
+
 const findTenantLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 60, // 60 lần tra cứu tenant / 15 phút
@@ -83,7 +89,7 @@ const loginLimiter = rateLimit({
   max: 15,                   // tối đa 15 lần login sai/15 phút cho cùng 1 tài khoản
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${req.ip || 'ip'}_${(req.body?.identifier || req.body?.email || '').trim().toLowerCase()}`,
+  keyGenerator: buildIpAccountKey((req) => req.body?.identifier || req.body?.email),
   message: { message: 'Quá nhiều lần đăng nhập không thành công. Vui lòng thử lại sau 15 phút.' },
 });
 
@@ -100,7 +106,7 @@ const otpLimiter = rateLimit({
   max: 5,                    // tối đa 5 lần gửi OTP/15 phút cho cùng 1 email
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${req.ip || 'ip'}_${(req.body?.email || '').trim().toLowerCase()}`,
+  keyGenerator: buildIpAccountKey((req) => req.body?.email),
   message: { message: 'Quá nhiều yêu cầu gửi OTP cho email này. Vui lòng thử lại sau 15 phút.' },
 });
 
@@ -109,7 +115,7 @@ const otpVerifyLimiter = rateLimit({
   max: 10,                   // tối đa 10 lần verify OTP/15 phút
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${req.ip || 'ip'}_${(req.body?.email || '').trim().toLowerCase()}`,
+  keyGenerator: buildIpAccountKey((req) => req.body?.email),
   message: { message: 'Quá nhiều lần xác thực OTP. Vui lòng thử lại sau 15 phút.' },
 });
 // ──────────────────────────────────────────────────────────────────────────────

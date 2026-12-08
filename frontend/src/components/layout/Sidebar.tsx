@@ -54,7 +54,7 @@ export default function Sidebar() {
 
   const handleLogout = () => {
     logout();
-    navigate('/portal/login');
+    navigate(`/${tenantSlug}/login`);
   };
 
   const base = `/${tenantSlug}`;
