@@ -49,7 +49,6 @@ jobs:
         with:
           context: ./backend
           push: true
-          no-cache: true
           tags: |
             ${{ env.BACKEND_IMAGE }}:${{ env.IMAGE_TAG }}
             ${{ env.BACKEND_IMAGE }}:production
@@ -61,6 +60,8 @@ jobs:
         with:
           context: ./frontend
           push: true
+          build-args: |
+            VITE_GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}
           tags: |
             ${{ env.FRONTEND_IMAGE }}:${{ env.IMAGE_TAG }}
             ${{ env.FRONTEND_IMAGE }}:production
