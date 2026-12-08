@@ -20,6 +20,8 @@ const { scheduleController: schedCtrl, attendanceController: attendCtrl } = requ
 const feeCtrl = require('../controllers/fee.controller');
 const dashboardCtrl = require('../controllers/dashboard.controller');
 const examCtrl = require('../controllers/exam.controller');
+const aiGradingTrialCtrl = require('../controllers/aiGradingTrial.controller');
+const aiGradingExperimentCtrl = require('../controllers/aiGradingExperiment.controller');
 const homeworkCtrl = require('../controllers/homework.controller');
 const homeworkBankCtrl = require('../controllers/homeworkQuestionBank.controller');
 const homeworkAdaptiveCtrl = require('../controllers/homeworkAdaptive.controller');
@@ -119,6 +121,17 @@ const otpVerifyLimiter = rateLimit({
   message: { message: 'Quá nhiều lần xác thực OTP. Vui lòng thử lại sau 15 phút.' },
 });
 // ──────────────────────────────────────────────────────────────────────────────
+
+// Upload Excel giữ trong RAM (không ghi ổ đĩa) — file thường nhỏ, chỉ dùng đọc 1 lần rồi bỏ.
+const uploadExcel = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ALLOWED_EXT = /\.(xlsx|xls)$/i;
+    if (ALLOWED_EXT.test(path.extname(file.originalname || ''))) return cb(null, true);
+    cb(Object.assign(new Error('Chỉ cho phép upload file Excel (.xlsx, .xls)'), { status: 400 }));
+  },
+});
 
 // ---- PORTAL (no tenant) ----
 // H1 FIX: Áp dụng rate limit riêng biệt cho từng endpoint portal
@@ -225,6 +238,7 @@ tenantRouter.get('/payments/my-orders', authenticate, requireRole('student'), pa
 // Exams / Mock test module
 tenantRouter.get('/exam-formats', authenticate, examCtrl.getFormats);
 tenantRouter.get('/exam-ai-config', authenticate, requireRole('admin', 'teacher'), examCtrl.getAiConfig);
+tenantRouter.get('/exam-ai-quota', authenticate, requireRole('admin', 'teacher'), examCtrl.getAiQuota);
 tenantRouter.post('/exam-media', authenticate, requireRole('admin', 'staff', 'teacher'), upload.single('file'), examCtrl.uploadMedia);
 tenantRouter.get('/exam-question-groups', authenticate, requireRole('admin', 'staff', 'teacher'), examCtrl.listQuestionGroups);
 tenantRouter.get('/exam-questions', authenticate, requireRole('admin', 'staff', 'teacher'), examCtrl.listQuestions);
@@ -254,6 +268,21 @@ tenantRouter.patch('/mock-exam-students/:mockExamStudentId/grade', authenticate,
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/ai-grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.runAiGrading);
 tenantRouter.get('/mock-exam-students/:mockExamStudentId/grading-history', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.getGradingHistory);
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/publish-grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.publishGrade);
+
+// Thử nghiệm chấm AI hàng loạt từ file Excel (đề + bài làm), phục vụ đánh giá độ chính xác AI
+tenantRouter.post('/ai-grading-trials/import', authenticate, requireRole('admin', 'teacher'), uploadExcel.single('file'), aiGradingTrialCtrl.import);
+tenantRouter.get('/ai-grading-trials', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.list);
+tenantRouter.get('/ai-grading-trials/:batchId', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.getOne);
+tenantRouter.post('/ai-grading-trials/:batchId/run', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.run);
+tenantRouter.get('/ai-grading-trials/:batchId/compare', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.compare);
+tenantRouter.patch('/ai-grading-trial-rows/:rowId/teacher-score', authenticate, requireRole('admin', 'teacher'), aiGradingTrialCtrl.setTeacherScore);
+// So sánh phương án chấm (từng bài / gộp N bài / gộp ZIP) theo token, thời gian, điểm từng bài
+tenantRouter.post('/ai-grading-trials/:batchId/experiments', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.start);
+tenantRouter.get('/ai-grading-trials/:batchId/experiments', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.list);
+tenantRouter.get('/ai-grading-trials/:batchId/experiments/report', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.report);
+tenantRouter.get('/ai-grading-experiments/:experimentId', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.getOne);
+tenantRouter.post('/ai-grading-experiments/:experimentId/stop', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.stop);
+tenantRouter.delete('/ai-grading-experiments/:experimentId', authenticate, requireRole('admin', 'teacher'), aiGradingExperimentCtrl.remove);
 
 // Dashboard
 tenantRouter.get('/dashboard', authenticate, dashboardCtrl.getStats);

@@ -40,6 +40,19 @@ const WRITING_CRITERIA_WEIGHTS: Record<string, number> = {
   grammar: 0.25,
 };
 
+// Nhãn hiển thị tiếng Việt cho tiêu chí chấm (áp dụng cả Writing lẫn Speaking).
+// Tra theo "code" (ổn định, không đổi theo ngôn ngữ) chứ không sửa trực tiếp label gốc trong RUBRIC.
+const CRITERIA_LABEL_VI: Record<string, string> = {
+  task_fulfillment: 'Hoàn thành nhiệm vụ',
+  organization: 'Bố cục / Liên kết',
+  vocabulary: 'Từ vựng',
+  grammar: 'Ngữ pháp',
+  pronunciation: 'Phát âm',
+  fluency: 'Độ trôi chảy',
+  content: 'Nội dung',
+};
+const criterionLabel = (criterion: any) => CRITERIA_LABEL_VI[criterion?.code] || criterion?.label || criterion?.code;
+
 const DEFAULT_GRADING_CRITERIA: Record<string, any[]> = {
   Writing: [
     ['task_fulfillment', 'Task Fulfillment'], ['organization', 'Organization'], ['vocabulary', 'Vocabulary'], ['grammar', 'Grammar'],
@@ -210,7 +223,7 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
                   <div className="table-container" style={{ marginTop: 10 }}>
                     <table><thead><tr><th>Tiêu chí</th><th>Điểm</th><th>Nhận xét</th></tr></thead><tbody>
                       {(gradingsByQuestion.get(Number(q.id))?.criteria_scores || []).map((criterion: any) => (
-                        <tr key={criterion.code}><td>{criterion.label || criterion.code}</td><td>{criterion.score}/10</td><td>{criterion.feedback || '-'}</td></tr>
+                        <tr key={criterion.code}><td>{criterionLabel(criterion)}</td><td>{criterion.score}/10</td><td>{criterion.feedback || '-'}</td></tr>
                       ))}
                     </tbody></table>
                   </div>
@@ -242,11 +255,23 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
       const ans: any = answersByQuestion.get(Number(q.id));
       const ai: any = aiGradingsByQuestion.get(Number(q.id));
       const alreadyReviewed = ['reviewed', 'published'].includes(student?.grading_status);
-      nextScores[q.id] = Number(alreadyReviewed ? (ans?.score || 0) : (ai?.score ?? ans?.score ?? 0));
-      nextFeedbacks[q.id] = alreadyReviewed ? getAnswerFeedback(ans) : (ai?.feedback || getAnswerFeedback(ans));
-      nextCriteria[q.id] = alreadyReviewed
-        ? (ans?.metadata?.gradingCriteria || ai?.criteria_scores || [])
-        : (ai?.criteria_scores || ans?.metadata?.gradingCriteria || DEFAULT_GRADING_CRITERIA[q.skill] || []);
+      if (alreadyReviewed) {
+        // Giáo viên đã từng lưu điểm cho bài này -> hiện lại đúng điểm giáo viên đã nhập trước đó.
+        nextScores[q.id] = Number(ans?.score || 0);
+        nextFeedbacks[q.id] = getAnswerFeedback(ans);
+        nextCriteria[q.id] = ans?.metadata?.gradingCriteria || ai?.criteria_scores || [];
+      } else if (ai?.criteria_scores?.length) {
+        // AI đã chấm nhưng giáo viên CHƯA lưu lần nào: để trống cột Điểm giáo viên cho GV tự nhập,
+        // chỉ giữ lại code/label/weight để biết đúng tiêu chí, kèm nhận xét AI để tham khảo.
+        nextScores[q.id] = 0;
+        nextFeedbacks[q.id] = ai?.feedback || getAnswerFeedback(ans);
+        nextCriteria[q.id] = ai.criteria_scores.map((c: any) => ({ ...c, score: null }));
+      } else {
+        // Chưa có AI chấm -> chấm tay hoàn toàn từ đầu.
+        nextScores[q.id] = Number(ans?.score || 0);
+        nextFeedbacks[q.id] = getAnswerFeedback(ans);
+        nextCriteria[q.id] = ans?.metadata?.gradingCriteria || DEFAULT_GRADING_CRITERIA[q.skill] || [];
+      }
     });
     setScores(nextScores);
     setFeedbacks(nextFeedbacks);
@@ -350,11 +375,14 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
               {(criteria[q.id] || []).length > 0 && (
                 <div className="table-container" style={{ marginBottom: 12 }}>
                   <table>
-                    <thead><tr><th>Tiêu chí</th><th style={{ width: 120 }}>Điểm /10</th><th>Nhận xét AI</th></tr></thead>
-                    <tbody>{(criteria[q.id] || []).map((criterion: any, criterionIndex: number) => (
+                    <thead><tr><th>Tiêu chí</th><th style={{ width: 90 }}>Điểm AI</th><th style={{ width: 120 }}>Điểm giáo viên</th><th>Nhận xét AI</th></tr></thead>
+                    <tbody>{(criteria[q.id] || []).map((criterion: any, criterionIndex: number) => {
+                      const aiOriginal = (ai?.criteria_scores || []).find((c: any) => c.code === criterion.code);
+                      return (
                       <tr key={criterion.code || criterionIndex}>
-                        <td>{criterion.label || criterion.code}</td>
-                        <td><input type="number" min={0} max={10} step="0.5" className="form-input" value={criterion.score ?? 0} onChange={e => {
+                        <td>{criterionLabel(criterion)}</td>
+                        <td style={{ textAlign: 'center', color: 'var(--gray-500)' }}>{aiOriginal?.score ?? '-'}</td>
+                        <td><input type="number" min={0} max={10} step="0.5" className="form-input" placeholder="Nhập điểm" value={criterion.score ?? ''} onChange={e => {
                           const next = [...(criteria[q.id] || [])];
                           next[criterionIndex] = { ...next[criterionIndex], score: Number(e.target.value) };
                           setCriteria(prev => ({ ...prev, [q.id]: next }));
@@ -367,7 +395,8 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
                           setCriteria(prev => ({ ...prev, [q.id]: next }));
                         }} /></td>
                       </tr>
-                    ))}</tbody>
+                      );
+                    })}</tbody>
                   </table>
                 </div>
               )}
@@ -610,7 +639,7 @@ export default function MockExamsPage() {
       {showAdd && canManage && <MockExamForm onClose={() => setShowAdd(false)} onSuccess={load} />}
       {editing && canManage && <MockExamForm initial={editing} onClose={() => setEditing(null)} onSuccess={load} />}
       {detail && (
-        <Modal title={isStudent ? `Chi tiết kỳ thi - ${detail.title}` : `Danh sách học viên - ${detail.title}`} size={isTeacher ? 'xl' : 'lg'} onClose={() => setDetail(null)}>
+        <Modal title={isStudent ? `Chi tiết kỳ thi - ${detail.title}` : `Danh sách học viên - ${detail.title}`} size={isStudent ? 'lg' : 'xl'} onClose={() => setDetail(null)}>
           {isStudent ? <StudentResultPanel detail={detail} student={currentStudent} /> : (
             <div className="table-container">
               <table>

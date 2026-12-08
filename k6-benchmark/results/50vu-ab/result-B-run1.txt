@@ -1,0 +1,20 @@
+
+===== KẾT QUẢ B-run1 (điền vào bảng bài báo) =====
+VU: 50 | ramp-up: 10 s | think-time: none | iterations/VU: 1
+Phiên hoàn tất        : 50 / 50  (session_completed = 100.0%)
+HTTP error rate       : 0.00%
+Mean                  : 0.613 s
+Median / P90 / P95    : 0.118 s / 1.828 s / 2.686 s
+Max                   : 3.272 s
+Throughput            : 29.45 requests/s
+Total HTTP requests   : 400
+Test duration         : 13.6 s
+
+--- Theo từng bước (avg / med / p95 / max) ---
+login         : 0.103 s / 0.102 s / 0.124 s / 0.128 s
+list_exams    : 0.073 s / 0.041 s / 0.221 s / 0.235 s
+load_exam     : 0.068 s / 0.047 s / 0.169 s / 0.179 s
+start_attempt : 0.061 s / 0.040 s / 0.137 s / 0.150 s
+autosave      : 1.848 s / 1.651 s / 3.184 s / 3.272 s
+submit        : 0.816 s / 0.883 s / 1.176 s / 1.197 s
+verify_result : 0.087 s / 0.061 s / 0.203 s / 0.260 s
