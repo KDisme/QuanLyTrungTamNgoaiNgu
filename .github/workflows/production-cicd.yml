@@ -114,7 +114,7 @@ jobs:
           DEFAULT_TENANT_SLUG: demo
           DEFAULT_TENANT_NAME: Demo English Center
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_GRADING_MODEL: gemini-3-5-flash-lite
+          GEMINI_GRADING_MODEL: gemini-3.5-flash-lite
           PAYOS_CLIENT_ID: ${{ secrets.PAYOS_CLIENT_ID }}
           PAYOS_API_KEY: ${{ secrets.PAYOS_API_KEY }}
           PAYOS_CHECKSUM_KEY: ${{ secrets.PAYOS_CHECKSUM_KEY }}
