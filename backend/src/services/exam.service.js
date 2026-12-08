@@ -284,14 +284,44 @@ class ExamService {
   }
 
   async _replaceOptions(client, questionId, options = []) {
-    await client.query('DELETE FROM exam_question_options WHERE question_id=$1', [questionId]);
+    const existingRes = await client.query(
+      'SELECT id, option_label FROM exam_question_options WHERE question_id=$1',
+      [questionId]
+    );
+    const existingByLabel = new Map(existingRes.rows.map((r) => [r.option_label, r.id]));
+    const keptLabels = new Set();
+
     for (const opt of options) {
       const label = opt.optionLabel || opt.option_label;
       if (!label) continue;
-      const text = opt.optionText ?? opt.option_text ?? String(label);
+      keptLabels.add(label);
+      const text = (opt.optionText ?? opt.option_text ?? String(label)) || String(label);
+      const isCorrect = !!opt.isCorrect;
+
+      if (existingByLabel.has(label)) {
+        await client.query(
+          'UPDATE exam_question_options SET option_text=$1, is_correct=$2 WHERE id=$3',
+          [text, isCorrect, existingByLabel.get(label)]
+        );
+      } else {
+        await client.query(
+          'INSERT INTO exam_question_options (question_id, option_label, option_text, is_correct) VALUES ($1,$2,$3,$4)',
+          [questionId, label, text, isCorrect]
+        );
+      }
+    }
+
+    const removedIds = existingRes.rows
+      .filter((r) => !keptLabels.has(r.option_label))
+      .map((r) => r.id);
+    if (removedIds.length) {
       await client.query(
-        'INSERT INTO exam_question_options (question_id, option_label, option_text, is_correct) VALUES ($1,$2,$3,$4)',
-        [questionId, label, text || String(label), !!opt.isCorrect]
+        `DELETE FROM exam_question_options
+         WHERE id = ANY($1::int[])
+           AND NOT EXISTS (
+             SELECT 1 FROM student_exam_answers sea WHERE sea.question_option_id = exam_question_options.id
+           )`,
+        [removedIds]
       );
     }
   }
