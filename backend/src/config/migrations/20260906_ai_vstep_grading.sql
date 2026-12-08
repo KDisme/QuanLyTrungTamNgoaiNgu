@@ -87,13 +87,15 @@ WHERE q.id=esq.question_id AND q.format_code='VSTEP_4_SKILLS'
 
 -- Existing submitted four-skill attempts need AI/manual grading; already graded
 -- records are considered reviewed but remain unpublished until explicitly released.
+-- Chỉ áp dụng cho bản ghi còn ở trạng thái mặc định 'not_required': file này chạy lại
+-- mỗi lần npm start, nếu không có điều kiện này thì bài đã công bố sẽ bị đưa về 'reviewed'.
 UPDATE student_exam_attempts sea
 SET grading_status = CASE
   WHEN sea.status = 'submitted' THEN 'pending_ai'
   WHEN sea.status = 'graded' THEN 'reviewed'
   ELSE sea.grading_status
 END
-WHERE EXISTS (
+WHERE sea.grading_status = 'not_required' AND EXISTS (
   SELECT 1
   FROM student_exam_answers a
   JOIN exam_questions q ON q.id = a.question_id
@@ -106,7 +108,7 @@ SET grading_status = CASE
   WHEN ms.status = 'graded' THEN 'reviewed'
   ELSE ms.grading_status
 END
-WHERE EXISTS (
+WHERE ms.grading_status = 'not_required' AND EXISTS (
   SELECT 1 FROM student_exam_attempts sea
   WHERE sea.mock_exam_student_id = ms.id
     AND sea.grading_status IN ('pending_ai','reviewed')

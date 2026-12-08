@@ -179,20 +179,61 @@ const statements = [
   `CREATE INDEX IF NOT EXISTS idx_adaptive_sessions_tenant_status ON homework_adaptive_sessions(tenant_id, status)`,
   `ALTER TABLE homework_assignments ADD COLUMN IF NOT EXISTS is_adaptive BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE homework_assignments ADD COLUMN IF NOT EXISTS adaptive_question_count INTEGER NOT NULL DEFAULT 10`,
+  // M7: Cột deleted_at phục vụ xóa mềm tài khoản người dùng
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_users_tenant_deleted ON users(tenant_id, deleted_at)`,
+  // R3 FIX: Thêm underpaid và overpaid vào CHECK constraint của payment_orders
+  `DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'payment_orders') THEN
+      ALTER TABLE payment_orders DROP CONSTRAINT IF EXISTS chk_status;
+      ALTER TABLE payment_orders ADD CONSTRAINT chk_status CHECK (status IN ('pending','paid','underpaid','overpaid','cancelled','expired'));
+    END IF;
+  END $$;`,
 ];
 
 async function migrate() {
   const client = await pool.connect();
   try {
+    // M1 FIX: Tạo bảng schema_migrations để lưu vết các file SQL đã chạy
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id SERIAL PRIMARY KEY,
+        filename VARCHAR(255) NOT NULL UNIQUE,
+        executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     for (const statement of statements) {
       await client.query(statement);
     }
+
     const migrationDirectory = path.join(__dirname, 'migrations');
     const migrationFiles = fs.readdirSync(migrationDirectory)
       .filter((filename) => filename.endsWith('.sql'))
       .sort();
+
+    // Lấy danh sách migration đã chạy trước đó
+    const executedRes = await client.query('SELECT filename FROM schema_migrations');
+    const executedSet = new Set(executedRes.rows.map((r) => r.filename));
+
     for (const filename of migrationFiles) {
-      await client.query(fs.readFileSync(path.join(migrationDirectory, filename), 'utf8'));
+      if (executedSet.has(filename)) {
+        // Đã chạy rồi thì bỏ qua để tránh reset dữ liệu (vd: grading_status của exam)
+        continue;
+      }
+
+      await client.query('BEGIN');
+      try {
+        const sql = fs.readFileSync(path.join(migrationDirectory, filename), 'utf8');
+        await client.query(sql);
+        await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+        await client.query('COMMIT');
+        console.log(`[Migration] Executed: ${filename}`);
+      } catch (err) {
+        await client.query('ROLLBACK');
+        console.error(`[Migration] Error executing ${filename}:`, err);
+        throw err;
+      }
     }
     console.log('✅ Application schema migrated successfully');
   } finally {

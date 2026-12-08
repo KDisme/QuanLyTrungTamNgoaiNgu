@@ -1,0 +1,20 @@
+
+===== KẾT QUẢ B-run3 (điền vào bảng bài báo) =====
+VU: 50 | ramp-up: 10 s | think-time: none | iterations/VU: 1
+Phiên hoàn tất        : 50 / 50  (session_completed = 100.0%)
+HTTP error rate       : 0.00%
+Mean                  : 0.505 s
+Median / P90 / P95    : 0.105 s / 1.506 s / 2.354 s
+Max                   : 3.027 s
+Throughput            : 31.40 requests/s
+Total HTTP requests   : 400
+Test duration         : 12.7 s
+
+--- Theo từng bước (avg / med / p95 / max) ---
+login         : 0.112 s / 0.100 s / 0.186 s / 0.272 s
+list_exams    : 0.038 s / 0.018 s / 0.128 s / 0.212 s
+load_exam     : 0.041 s / 0.027 s / 0.134 s / 0.177 s
+start_attempt : 0.053 s / 0.029 s / 0.131 s / 0.177 s
+autosave      : 1.516 s / 1.403 s / 2.738 s / 3.027 s
+submit        : 0.684 s / 0.682 s / 1.043 s / 1.056 s
+verify_result : 0.077 s / 0.052 s / 0.202 s / 0.247 s

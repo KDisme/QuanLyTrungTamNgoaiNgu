@@ -34,12 +34,9 @@ module.exports = {
       }
       const assignmentStudent = assignmentStudentResult.rows[0];
 
-      // Chặn nộp lại bài đã được chấm (không phải draft)
-      if (!payload?.isDraft && assignmentStudent.status === 'graded') {
-        throw Object.assign(new Error('Bài đã được chấm, không thể nộp lại'), { status: 400 });
-      }
-      if (!payload?.isDraft && assignmentStudent.status === 'submitted') {
-        throw Object.assign(new Error('Bài đã nộp, đang đợi chấm. Không thể nộp lại'), { status: 400 });
+      // H4 FIX: Khóa trạng thái bài nộp — chặn cả nộp lại và lưu nháp khi bài đã nộp hoặc đã được chấm
+      if (['submitted', 'graded'].includes(assignmentStudent.status)) {
+        throw Object.assign(new Error('Bài đã nộp hoặc đã được chấm, không thể sửa đổi hoặc lưu nháp'), { status: 400 });
       }
 
       if (assignment.require_password && !assignmentStudent.started_at) {

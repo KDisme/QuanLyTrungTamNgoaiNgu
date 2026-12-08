@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { GraduationCap, Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { GoogleLogin } from '@react-oauth/google';
 import { authApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
 import { getRoleHome } from '../../config/roleConfig';
@@ -25,13 +26,27 @@ export default function TenantLogin() {
     try {
       const res = await authApi.login(tenantSlug!, identifier, password);
       const { token, user } = res.data;
-      // Get tenant name from API response or use slug
       const tName = tenantName || tenantSlug!;
       login(token, user, tenantSlug!, tName);
       toast.success(`Chào mừng, ${user.fullName}!`);
       navigate(getRoleHome(tenantSlug!, user.roles));
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Đăng nhập thất bại');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSuccess = async (credentialResponse: any) => {
+    setLoading(true);
+    try {
+      const res = await authApi.googleLogin(tenantSlug!, credentialResponse.credential);
+      const { token, user } = res.data;
+      login(token, user, tenantSlug!, tenantName || tenantSlug!);
+      toast.success(`Chào mừng, ${user.fullName}!`);
+      navigate(getRoleHome(tenantSlug!, user.roles));
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Đăng nhập Google thất bại');
     } finally {
       setLoading(false);
     }
@@ -109,6 +124,22 @@ export default function TenantLogin() {
               {loading ? 'Đang đăng nhập...' : 'Đăng nhập'}
             </button>
           </form>
+
+          {/* Google Login separator */}
+          <div style={{ textAlign: 'center', margin: '20px 0 12px', color: '#94a3b8', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ flex: 1, height: 1, background: '#e2e8f0' }} />
+            hoặc
+            <div style={{ flex: 1, height: 1, background: '#e2e8f0' }} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center' }}>
+            <GoogleLogin
+              onSuccess={handleGoogleSuccess}
+              onError={() => toast.error('Đăng nhập Google thất bại')}
+              useOneTap={false}
+              width="370"
+              text="signin_with"
+            />
+          </div>
 
           <div style={{ textAlign: 'center', marginTop: 16, fontSize: 13, color: '#64748b' }}>
             Chưa có tài khoản?{' '}

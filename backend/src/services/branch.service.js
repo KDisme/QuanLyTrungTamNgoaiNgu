@@ -74,6 +74,12 @@ class BranchService {
   }
 
   async addRoom(tenantId, branchId, data) {
+    const branchCheck = await pool.query('SELECT id FROM branches WHERE id=$1 AND tenant_id=$2', [branchId, tenantId]);
+    if (!branchCheck.rows.length) {
+      const err = new Error('Cơ sở không tồn tại hoặc không thuộc trung tâm này');
+      err.status = 404;
+      throw err;
+    }
     const { name, code, capacity, status = 'active' } = data;
     const result = await pool.query(
       'INSERT INTO rooms (tenant_id, branch_id, name, code, capacity, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',

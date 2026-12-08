@@ -66,12 +66,16 @@ class ExamController {
   async getAiConfig(req, res, next) {
     try { res.json(aiGradingService.getConfig()); } catch (err) { next(err); }
   }
+  async getAiQuota(req, res, next) {
+    try { res.json(await aiGradingService.getQuotaStatus(req.tenant.id)); } catch (err) { next(err); }
+  }
 
   async uploadSubmissionRecording(req, res, next) {
     try {
       if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
       if (!/^audio\//.test(req.file.mimetype)) return res.status(400).json({ message: 'Chỉ cho phép upload file audio cho phần Speaking' });
-      const publicUrl = `/uploads/exams/${req.file.filename}`;
+      // N2 FIX: Ghi âm lưu vào uploads/recordings/ để phân quyền theo DB
+      const publicUrl = `/uploads/recordings/${req.file.filename}`;
       res.status(201).json({
         url: publicUrl,
         filename: req.file.filename,
@@ -81,6 +85,7 @@ class ExamController {
       });
     } catch (err) { next(err); }
   }
+
 
   async uploadMedia(req, res, next) {
     try {

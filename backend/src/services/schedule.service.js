@@ -1,21 +1,31 @@
 const pool = require('../config/database');
+const { assertSingleBelongsToTenant } = require('../utils/tenantGuard');
 
 class ScheduleService {
   async getByClass(tenantId, classId, { page = 1, limit = 50 }) {
     const offset = (page - 1) * limit;
     const result = await pool.query(
       `SELECT s.*, r.name as room_name, r.code as room_code, u.full_name as teacher_name,
-              COUNT(DISTINCT cs.student_id) FILTER (WHERE cs.status='active') as student_count,
-              COUNT(DISTINCT CASE WHEN a.status IN ('present','late') THEN a.student_id END) as attended_count,
-              COUNT(DISTINCT CASE WHEN a.status='absent' THEN a.student_id END) as absent_count,
-              COUNT(DISTINCT CASE WHEN a.status='late' THEN a.student_id END) as late_count
+              COALESCE(cs_agg.student_count, 0) as student_count,
+              COALESCE(a_agg.attended_count, 0) as attended_count,
+              COALESCE(a_agg.absent_count, 0) as absent_count,
+              COALESCE(a_agg.late_count, 0) as late_count
        FROM schedules s
        LEFT JOIN rooms r ON r.id = s.room_id
        LEFT JOIN users u ON u.id = s.teacher_id
-       LEFT JOIN class_students cs ON cs.class_id = s.class_id AND cs.status='active'
-       LEFT JOIN attendance a ON a.schedule_id = s.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as student_count
+         FROM class_students cs
+         WHERE cs.class_id = s.class_id AND cs.status = 'active'
+       ) cs_agg ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) FILTER (WHERE a.status IN ('present','late')) as attended_count,
+                COUNT(*) FILTER (WHERE a.status = 'absent') as absent_count,
+                COUNT(*) FILTER (WHERE a.status = 'late') as late_count
+         FROM attendance a
+         WHERE a.schedule_id = s.id
+       ) a_agg ON true
        WHERE s.class_id = $1 AND s.tenant_id = $2
-       GROUP BY s.id, r.name, r.code, u.full_name
        ORDER BY s.session_date, s.start_time
        LIMIT $3 OFFSET $4`,
       [classId, tenantId, limit, offset]
@@ -24,7 +34,9 @@ class ScheduleService {
   }
 
   async getList(tenantId, { classId, branchId, fromDate, toDate, status, page = 1, limit = 200 }, user = null) {
-    const offset = (page - 1) * limit;
+    const safePage = Math.max(parseInt(page, 10) || 1, 1);
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 500);
+    const offset = (safePage - 1) * safeLimit;
     const conditions = ['s.tenant_id = $1'];
     const params = [tenantId];
     let idx = 2;
@@ -51,25 +63,34 @@ class ScheduleService {
       `SELECT s.*, c.name as class_name, c.code as class_code,
               b.name as branch_name,
               r.name as room_name, u.full_name as teacher_name,
-              COUNT(DISTINCT cs.student_id) FILTER (WHERE cs.status='active') as student_count,
-              COUNT(DISTINCT CASE WHEN a.status IN ('present','late') THEN a.student_id END) as attended_count,
-              COUNT(DISTINCT CASE WHEN a.status='absent' THEN a.student_id END) as absent_count,
-              COUNT(DISTINCT CASE WHEN a.status='late' THEN a.student_id END) as late_count
+              COALESCE(cs_agg.student_count, 0) as student_count,
+              COALESCE(a_agg.attended_count, 0) as attended_count,
+              COALESCE(a_agg.absent_count, 0) as absent_count,
+              COALESCE(a_agg.late_count, 0) as late_count
        FROM schedules s
        JOIN classes c ON c.id = s.class_id
        JOIN branches b ON b.id = c.branch_id
        LEFT JOIN rooms r ON r.id = s.room_id
        LEFT JOIN users u ON u.id = s.teacher_id
-       LEFT JOIN class_students cs ON cs.class_id = c.id AND cs.status='active'
-       LEFT JOIN attendance a ON a.schedule_id = s.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as student_count
+         FROM class_students cs
+         WHERE cs.class_id = c.id AND cs.status = 'active'
+       ) cs_agg ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) FILTER (WHERE a.status IN ('present','late')) as attended_count,
+                COUNT(*) FILTER (WHERE a.status = 'absent') as absent_count,
+                COUNT(*) FILTER (WHERE a.status = 'late') as late_count
+         FROM attendance a
+         WHERE a.schedule_id = s.id
+       ) a_agg ON true
        WHERE ${where}
-       GROUP BY s.id, c.name, c.code, b.name, r.name, u.full_name
        ORDER BY s.session_date, s.start_time
        LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...params, limit, offset]
+      [...params, safeLimit, offset]
     );
 
-    return { total: parseInt(countResult.rows[0].count), page: parseInt(page), limit: parseInt(limit), schedules: result.rows };
+    return { total: parseInt(countResult.rows[0].count), page: safePage, limit: safeLimit, schedules: result.rows };
   }
 
   async getUpcoming(tenantId, { branchId, days = 7 }, user = null) {
@@ -95,15 +116,18 @@ class ScheduleService {
       `SELECT s.*, c.name as class_name, c.code as class_code,
               r.name as room_name, u.full_name as teacher_name,
               b.name as branch_name,
-              COUNT(cs.student_id) as student_count
+              COALESCE(cs_agg.student_count, 0) as student_count
        FROM schedules s
        JOIN classes c ON c.id = s.class_id
        JOIN branches b ON b.id = c.branch_id
        LEFT JOIN rooms r ON r.id = s.room_id
        LEFT JOIN users u ON u.id = s.teacher_id
-       LEFT JOIN class_students cs ON cs.class_id = c.id AND cs.status='active'
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as student_count
+         FROM class_students cs
+         WHERE cs.class_id = c.id AND cs.status='active'
+       ) cs_agg ON true
        WHERE ${conditions.join(' AND ')} AND s.status = 'scheduled'
-       GROUP BY s.id, c.name, c.code, r.name, u.full_name, b.name
        ORDER BY s.session_date, s.start_time`,
       params
     );
@@ -162,21 +186,21 @@ class ScheduleService {
 
       // Update class status to active if upcoming
       await client.query(
-        `UPDATE classes SET status='active', updated_at=NOW() WHERE id=$1 AND status='upcoming'`,
-        [classId]
+        `UPDATE classes SET status='active', updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status='upcoming'`,
+        [classId, tenantId]
       );
 
       // Ensure every teacher used by generated schedules is linked to the class.
       const teacherIds = [...new Set(sessions.map((s) => s.teacher_id).filter(Boolean))];
       for (const teacherId of teacherIds) {
         const existing = await client.query(
-          'SELECT id FROM class_teachers WHERE class_id=$1 AND teacher_id=$2',
-          [classId, teacherId]
+          'SELECT id FROM class_teachers WHERE class_id=$1 AND teacher_id=$2 AND tenant_id=$3',
+          [classId, teacherId, tenantId]
         );
         if (!existing.rows.length) {
           const primaryCheck = await client.query(
-            `SELECT id FROM class_teachers WHERE class_id=$1 AND is_primary=true`,
-            [classId]
+            `SELECT id FROM class_teachers WHERE class_id=$1 AND is_primary=true AND tenant_id=$2`,
+            [classId, tenantId]
           );
           await client.query(
             'INSERT INTO class_teachers (tenant_id, class_id, teacher_id, is_primary) VALUES ($1,$2,$3,$4)',
@@ -197,6 +221,14 @@ class ScheduleService {
 
   async update(tenantId, scheduleId, data, userId) {
     const { roomId, teacherId, sessionDate, startTime, endTime, status, note, reason } = data;
+    // C4: Kiểm tra roomId và teacherId thuộc tenant
+    if (roomId) {
+      await assertSingleBelongsToTenant(pool, 'rooms', roomId, tenantId);
+    }
+    if (teacherId) {
+      await assertSingleBelongsToTenant(pool, 'users', teacherId, tenantId);
+    }
+
     const currentResult = await pool.query(
       'SELECT * FROM schedules WHERE id=$1 AND tenant_id=$2',
       [scheduleId, tenantId]
@@ -316,6 +348,14 @@ class ScheduleService {
 
     const useWeeklyTemplate = data.useWeeklyTemplate === true || (!data.weekdays?.length && !data.startTime && !data.endTime);
     let templates = [];
+
+    // C4: Đảm bảo roomId và teacherId truyền vào thuộc tenant
+    if (data.roomId) {
+      await assertSingleBelongsToTenant(pool, 'rooms', data.roomId, tenantId);
+    }
+    if (data.teacherId) {
+      await assertSingleBelongsToTenant(pool, 'users', data.teacherId, tenantId);
+    }
 
     if (useWeeklyTemplate) {
       const weeklyResult = await pool.query(

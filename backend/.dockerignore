@@ -1,0 +1,30 @@
+# === SECURITY: Không đưa secrets/data vào Docker image ===
+.env
+.env.*
+!.env.example
+
+# Uploads chứa file của học viên (ghi âm Speaking, ảnh)
+uploads/
+
+# Dev/build artifacts
+node_modules/
+npm-debug.log*
+.npm
+
+# Git
+.git
+.gitignore
+
+# Test files
+test/
+test-irt.js
+*.test.js
+*.spec.js
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

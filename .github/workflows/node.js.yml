@@ -25,7 +25,14 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: ${{ matrix.node-version }}
-        cache: 'npm'
-    - run: npm ci
-    - run: npm run build --if-present
-    - run: npm test
+    - name: Backend install & test
+      run: |
+        cd backend
+        npm ci
+        npm run lint
+        npm test --if-present
+    - name: Frontend install & build
+      run: |
+        cd frontend
+        npm ci
+        npm run build

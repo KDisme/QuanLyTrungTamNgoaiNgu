@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Users, GraduationCap, UserCheck,
   BookOpen, Calendar, ClipboardList, FileText,
   Settings, Briefcase, HelpCircle, ClipboardCheck, UserCircle,
-  Bell, History, Building2, CreditCard, Receipt, FileSpreadsheet
+  Bell, History, Building2, CreditCard, Receipt, FileSpreadsheet, Bot
 } from 'lucide-react';
 
 export type RoleType = 'admin' | 'staff' | 'teacher' | 'student';
@@ -73,6 +73,7 @@ export const ROLE_NAV: Record<RoleType, NavGroup[]> = {
         { to: 'admin/exam-questions', label: 'Ngân hàng câu hỏi', icon: HelpCircle },
         { to: 'admin/exam-sets', label: 'Bộ đề thi', icon: FileText },
         { to: 'admin/mock-exams', label: 'Kỳ thi thử', icon: ClipboardCheck },
+        { to: 'admin/ai-grading-trial', label: 'Thử nghiệm chấm AI', icon: Bot },
         { to: 'admin/homework', label: 'Bài tập về nhà', icon: FileText },
       ],
     },
@@ -134,6 +135,7 @@ export const ROLE_NAV: Record<RoleType, NavGroup[]> = {
       items: [
         { to: 'teacher/exam-questions', label: 'Ngân hàng câu hỏi', icon: HelpCircle },
         { to: 'teacher/grading', label: 'Thi thử / chấm bài', icon: ClipboardCheck },
+        { to: 'teacher/ai-grading-trial', label: 'Thử nghiệm chấm AI', icon: Bot },
         { to: 'teacher/homework', label: 'Bài tập về nhà', icon: FileText },
       ],
     },
