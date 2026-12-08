@@ -603,6 +603,180 @@ async function deleteExperiment(tenantId, experimentId) {
   return result.rows.length > 0;
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Thống kê cho báo cáo lặp nhiều lần
+// ---------------------------------------------------------------------------------------------
+const round3 = (value) => Math.round(value * 1000) / 1000;
+const mean = (values) => values.reduce((sum, x) => sum + x, 0) / values.length;
+function variance(values) {
+  if (values.length < 2) return null;
+  const m = mean(values);
+  return values.reduce((sum, x) => sum + (x - m) ** 2, 0) / (values.length - 1); // phương sai mẫu (n-1)
+}
+function sd(values) {
+  const v = variance(values);
+  return v == null ? null : Math.sqrt(v);
+}
+
+// QWK (quadratic weighted kappa): thước đo chuẩn của chấm bài tự động.
+// 1 = trùng khớp hoàn toàn, 0 = ngang với đoán ngẫu nhiên, âm = tệ hơn ngẫu nhiên.
+// Điểm 0-10 được quy về nấc 0,5 điểm (21 nấc).
+function quadraticWeightedKappa(pairs) {
+  const K = 21;
+  const toBin = (x) => Math.max(0, Math.min(K - 1, Math.round(Number(x) * 2)));
+  const n = pairs.length;
+  if (n < 2) return null;
+  const observed = Array.from({ length: K }, () => new Array(K).fill(0));
+  const rowTotals = new Array(K).fill(0);
+  const colTotals = new Array(K).fill(0);
+  for (const [a, b] of pairs) {
+    const i = toBin(a);
+    const j = toBin(b);
+    observed[i][j] += 1;
+    rowTotals[i] += 1;
+    colTotals[j] += 1;
+  }
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < K; i += 1) {
+    for (let j = 0; j < K; j += 1) {
+      const w = ((i - j) ** 2) / ((K - 1) ** 2);
+      num += w * observed[i][j];
+      den += w * ((rowTotals[i] * colTotals[j]) / n);
+    }
+  }
+  return den === 0 ? null : 1 - num / den;
+}
+
+// Phân vị t 97,5% (khoảng tin cậy hai phía 95%) tính chính xác với bậc tự do bất kỳ (kể cả số lẻ của Welch):
+// hàm beta bất toàn chính quy + chia đôi để tìm phân vị.
+function logGamma(x) {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x;
+  let tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j += 1) { y += 1; ser += c[j] / y; }
+  return -tmp + Math.log((2.5066282746310005 * ser) / x);
+}
+function betaContinuedFraction(a, b, x) {
+  const FPMIN = 1e-300;
+  const qab = a + b; const qap = a + 1; const qam = a - 1;
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= 300; m += 1) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d; h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const delta = d * c;
+    h *= delta;
+    if (Math.abs(delta - 1) < 3e-14) break;
+  }
+  return h;
+}
+function regularizedIncompleteBeta(x, a, b) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const front = Math.exp(logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2)
+    ? (front * betaContinuedFraction(a, b, x)) / a
+    : 1 - (front * betaContinuedFraction(b, a, 1 - x)) / b;
+}
+function studentTCdf(t, df) {
+  const p = 0.5 * regularizedIncompleteBeta(df / (df + t * t), df / 2, 0.5);
+  return t > 0 ? 1 - p : p;
+}
+function tCritical(df) {
+  if (!Number.isFinite(df) || df <= 0) return null;
+  let lo = 0;
+  let hi = 1e4;
+  for (let i = 0; i < 200; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (studentTCdf(mid, df) < 0.975) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// Khoảng tin cậy 95% cho (trung bình a - trung bình b), kiểm định Welch.
+// CHỈ phản ánh nhiễu giữa các lượt chạy trên cùng một bộ bài, không phản ánh việc bộ bài chỉ có 48 bài.
+function welchDifference(a, b) {
+  if (a.length < 2 || b.length < 2) return null;
+  const va = variance(a);
+  const vb = variance(b);
+  const diff = mean(a) - mean(b);
+  const se2 = va / a.length + vb / b.length;
+  if (se2 === 0) return { diff, ciLow: diff, ciHigh: diff, df: null, significant: diff !== 0 };
+  const df = (se2 ** 2) / (((va / a.length) ** 2) / (a.length - 1) + ((vb / b.length) ** 2) / (b.length - 1));
+  const half = tCritical(df) * Math.sqrt(se2);
+  return { diff, ciLow: diff - half, ciHigh: diff + half, df, significant: diff - half > 0 || diff + half < 0 };
+}
+
+function statOf(values, digits = 1) {
+  const v = values.filter((x) => x != null && Number.isFinite(x));
+  if (!v.length) return null;
+  const r = (x) => (x == null ? null : Math.round(x * 10 ** digits) / 10 ** digits);
+  return { mean: r(mean(v)), sd: r(sd(v)), min: r(Math.min(...v)), max: r(Math.max(...v)), n: v.length };
+}
+
+// Gom các lần chạy cùng cấu hình (cùng phương án) để tính trung bình ± độ lệch chuẩn.
+function buildGroups(summary) {
+  const map = new Map();
+  for (const e of summary) {
+    const key = `${e.method}|${e.packSize ?? ''}|${e.options?.codeExecution ? 1 : 0}`;
+    if (!map.has(key)) map.set(key, { key, runs: [], excluded: 0, sample: e });
+    const g = map.get(key);
+    if (e.status === 'done' && e.gradedRows > 0) g.runs.push(e); else if (e.status !== 'running') g.excluded += 1;
+  }
+  const raw = [...map.values()].filter((g) => g.runs.length > 0)
+    .sort((x, y) => (x.sample.method === y.sample.method ? (x.sample.packSize || 0) - (y.sample.packSize || 0) : x.sample.method === 'pack' ? -1 : 1));
+
+  const col = (g, field) => g.runs.map((r) => r[field]);
+  const baselineGroup = raw.find((g) => g.sample.method === 'pack' && g.sample.packSize === 1);
+
+  return raw.map((g) => {
+    const diffFor = (field) => {
+      if (!baselineGroup || baselineGroup === g) return null;
+      const a = col(g, field).filter((x) => x != null);
+      const b = col(baselineGroup, field).filter((x) => x != null);
+      const d = welchDifference(a, b);
+      return d ? { diff: round3(d.diff), ciLow: round3(d.ciLow), ciHigh: round3(d.ciHigh), significant: d.significant } : null;
+    };
+    return {
+      key: g.key,
+      label: g.sample.label,
+      method: g.sample.method,
+      packSize: g.sample.packSize,
+      options: g.sample.options,
+      experimentIds: g.runs.map((r) => r.id),
+      runs: g.runs.length,
+      excludedRuns: g.excluded,
+      isBaseline: baselineGroup === g,
+      match: statOf(col(g, 'matchTeacherPct'), 1),
+      qwk: statOf(col(g, 'qwk'), 3),
+      mae: statOf(col(g, 'avgAbsDiff'), 2),
+      signedDiff: statOf(col(g, 'avgSignedDiff'), 2),
+      tokensPerEssay: statOf(col(g, 'tokensPerEssay'), 0),
+      totalTokens: statOf(col(g, 'totalTokens'), 0),
+      inputTokens: statOf(col(g, 'inputTokens'), 0),
+      outputTokens: statOf(col(g, 'outputTokens'), 0),
+      thinkingTokens: statOf(col(g, 'thinkingTokens'), 0),
+      toolTokens: statOf(col(g, 'toolTokens'), 0),
+      seconds: statOf(col(g, 'durationSec'), 1),
+      vsBaseline: baselineGroup && baselineGroup !== g ? { match: diffFor('matchTeacherPct'), qwk: diffFor('qwk') } : null,
+    };
+  });
+}
+
 // Báo cáo tổng hợp: token, thời gian, độ khớp điểm giáo viên, độ khớp với baseline, điểm từng bài.
 async function buildReport(tenantId, batchId, threshold = 0.5) {
   const th = Number.isFinite(Number(threshold)) ? Number(threshold) : 0.5;
@@ -631,13 +805,16 @@ async function buildReport(tenantId, batchId, threshold = 0.5) {
     const graded = exp.graded_rows;
     const diffs = [];
     const signed = [];
+    const pairs = [];
     for (const row of rowsRes.rows) {
       const ai = scoreMap.get(`${exp.id}:${row.id}`);
       const teacher = teacherByRow.get(row.id);
       if (ai == null || teacher == null) continue;
       signed.push(ai - teacher);
       diffs.push(Math.abs(ai - teacher));
+      pairs.push([ai, teacher]);
     }
+    const qwkValue = quadraticWeightedKappa(pairs);
     const matched = diffs.filter((d) => d <= th).length;
 
     let agreeWithBaseline = null;
@@ -685,6 +862,7 @@ async function buildReport(tenantId, batchId, threshold = 0.5) {
       matchTeacherPct: diffs.length ? round1((matched / diffs.length) * 100) : null,
       avgAbsDiff: diffs.length ? round2(diffs.reduce((s, d) => s + d, 0) / diffs.length) : null,
       avgSignedDiff: signed.length ? round2(signed.reduce((s, d) => s + d, 0) / signed.length) : null,
+      qwk: qwkValue != null ? round3(qwkValue) : null,
       agreeWithBaselinePct: agreeWithBaseline,
       isBaseline: !!baseline && baseline.id === exp.id,
       usageLooksUnrecognized: exp.total_tokens > 0 && exp.input_tokens === 0 && exp.output_tokens === 0,
@@ -700,11 +878,11 @@ async function buildReport(tenantId, batchId, threshold = 0.5) {
     return { rowId: row.id, studentName: row.student_name, taskLabel: row.task_label, teacherScore: teacherByRow.get(row.id), scores };
   });
 
-  return { threshold: th, baselineId: baseline ? baseline.id : null, experiments: summary, rows };
+  return { threshold: th, baselineId: baseline ? baseline.id : null, experiments: summary, groups: buildGroups(summary), rows };
 }
 
 module.exports = {
   startExperiment, listExperiments, getExperiment, stopExperiment, deleteExperiment, buildReport,
   // xuất để test
-  _test: { normalizeUsage, parseJsonLoose, buildTasksAndSubmissions, buildZip, scoreFromPackGrade, maxOutputFor },
+  _test: { normalizeUsage, parseJsonLoose, buildTasksAndSubmissions, buildZip, scoreFromPackGrade, maxOutputFor, quadraticWeightedKappa, welchDifference, tCritical, sd, mean },
 };
