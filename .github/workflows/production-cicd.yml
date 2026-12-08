@@ -17,8 +17,8 @@ env:
   BACKEND_IMAGE: kdisme/quanly-backend
   FRONTEND_IMAGE: kdisme/quanly-frontend
   DEPLOY_PATH: /opt/quanly-trungtam
-  FRONTEND_PORT: 80
-  PRODUCTION_URL: http://160.25.166.147
+  FRONTEND_PORT: 8080
+  PRODUCTION_URL: https://160.25.166.147.sslip.io
 
 jobs:
   docker:
