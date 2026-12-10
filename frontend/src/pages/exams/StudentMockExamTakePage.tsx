@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { ArrowLeft, Camera, CheckCircle2, Headphones, Mic, Pause, Play, RotateCcw, Save, Send, Square } from 'lucide-react';
 import { mockExamsApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
-import { Badge, EmptyState, Loading } from '../../components/common';
+import { Badge, EmptyState, Loading, SecureAudio } from '../../components/common';
 
 type PageMode = 'mock' | 'practice';
 type RecordingState = {
@@ -179,7 +179,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const { tenantSlug, id } = useParams();
   const { user } = useAuth();
   const navigate = useNavigate();
-  const targetSlug = tenantSlug || user?.tenant_slug || 'english-ocean';
+  const targetSlug = tenantSlug || (user as any)?.tenant_slug || 'english-ocean';
 
   const goToMockExamsList = () => {
     navigate(`/${targetSlug}/student/mock-exams`, { replace: true });
@@ -268,18 +268,31 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   useEffect(() => {
     if (!studentRow?.answers?.length) return;
     const restored: Record<number, any> = {};
+    const restoredRecordings: Record<number, RecordingState> = {};
     studentRow.answers.forEach((a: any) => {
-      restored[Number(a.question_id || a.questionId)] = {
-        questionId: Number(a.question_id || a.questionId),
+      const recUrl = a.recording_url || a.recordingUrl || '';
+      const qId = Number(a.question_id || a.questionId);
+      restored[qId] = {
+        questionId: qId,
         selectedOptionId: a.selected_option_id || a.selectedOptionId || null,
         answerText: a.answer_text || a.answerText || '',
-        recordingUrl: a.recording_url || a.recordingUrl || '',
+        recordingUrl: recUrl,
         durationSeconds: a.duration_seconds || a.durationSeconds || null,
         wordCount: a.word_count || a.wordCount || null,
         charCount: a.char_count || a.charCount || null,
       };
+      if (recUrl) {
+        restoredRecordings[qId] = {
+          status: 'ready',
+          url: recUrl,
+          durationSeconds: a.duration_seconds || a.durationSeconds || undefined,
+        };
+      }
     });
     setAnswers(prev => ({ ...restored, ...prev }));
+    if (Object.keys(restoredRecordings).length > 0) {
+      setRecordings(prev => ({ ...restoredRecordings, ...prev }));
+    }
   }, [studentRow?.latest_attempt_id]);
 
 
@@ -320,10 +333,9 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const answeredIds = useMemo(() => getAnsweredQuestionIds(answers, recordings), [answers, recordings]);
   // #18: answeredCount uses answerableQuestions as both numerator and denominator for consistency
   const answeredCount = answerableQuestions.filter((q: any) => answeredIds.has(Number(q.id))).length;
-  const sampleAudioUrl = useMemo(() => {
-    const listeningSection = sections.find((s: any) => s.skill === 'Listening');
-    return getSectionAudioUrl(listeningSection) || questions.map(getQuestionAudioUrl).find(Boolean) || '';
-  }, [sections, questions]);
+  // #19: Không dùng audio Listening thật của bài thi làm "audio mẫu" ở bước kiểm tra âm thanh
+  // để tránh học sinh nghe trước nội dung thi. Bước này chỉ cần test micro.
+  const sampleAudioUrl = '';
 
   const getSkillSeconds = (skill: string) => {
     if (isVstep) {
@@ -780,7 +792,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
             {rec.status === 'recording' ? `Đang ghi âm ${formatSeconds(rec.durationSeconds)}` : rec.status === 'ready' ? `Đã ghi âm ${formatSeconds(rec.durationSeconds)}` : phase === 'prep' ? 'Mic đang tắt' : 'Chưa có bản ghi'}
           </Badge>
           {isPractice && <div className="exam-actions-row"><button className="btn btn-primary btn-sm" onClick={() => startRecording(q.id)}><Mic size={13}/> Bắt đầu ghi âm</button></div>}
-          {rec.url && <audio controls src={rec.url} />}
+          {(rec.url || answers[q.id]?.recordingUrl) && <SecureAudio src={rec.url || answers[q.id]?.recordingUrl} />}
         </aside>
       </section>
     );
@@ -834,7 +846,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               )}
               {rec.status === 'ready' && <button className="btn btn-secondary btn-sm" type="button" onClick={() => resetRecording(q.id)} disabled={submitting}><RotateCcw size={13} /> Xoá bản ghi</button>}
             </div>
-            {rec.url && <div className="exam-normal-audio"><audio controls src={rec.url} /></div>}
+            {(rec.url || answers[q.id]?.recordingUrl) && <div className="exam-normal-audio"><SecureAudio src={rec.url || answers[q.id]?.recordingUrl} /></div>}
             {rec.error && <div className="text-danger-small">{rec.error}</div>}
           </div>
         ) : writing ? (
@@ -998,8 +1010,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
             <div className="preflight-panel">
               <Headphones size={42} />
               <h2>Kiểm tra tai nghe và microphone</h2>
-              <p>Nghe audio mẫu, sau đó nói to rõ vào micro và nghe lại bản thu.</p>
-              {sampleAudioUrl ? <audio controls src={sampleAudioUrl} /> : <div className="alert alert-warning">Chưa có audio mẫu trong bộ đề.</div>}
+              <p>Bấm thu âm, nói to rõ vào micro rồi nghe lại bản thu để xác nhận âm thanh ổn định trước khi vào thi.</p>
               <div className="mic-test-box">
                 {micTest.status !== 'recording' ? <button className="btn btn-primary" onClick={startMicTest}><Mic size={14} /> Thu âm test micro</button> : <button className="btn btn-danger" onClick={stopMicTest}><Square size={14} /> Dừng thu</button>}
                 {micTest.url && <audio controls src={micTest.url} />}

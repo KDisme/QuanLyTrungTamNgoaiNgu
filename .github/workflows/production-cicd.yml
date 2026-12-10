@@ -1,9 +1,11 @@
 name: Production CI/CD
 
 on:
-  push:
+  pull_request:
     branches:
       - production
+    types:
+      - closed
   workflow_dispatch:
 
 # Fix 4: Không cho 2 deploy chạy song song trên cùng 1 server
@@ -15,13 +17,14 @@ env:
   BACKEND_IMAGE: kdisme/quanly-backend
   FRONTEND_IMAGE: kdisme/quanly-frontend
   DEPLOY_PATH: /opt/quanly-trungtam
-  FRONTEND_PORT: 80
-  PRODUCTION_URL: http://160.25.166.147
+  FRONTEND_PORT: 8080
+  PRODUCTION_URL: https://160.25.166.147.sslip.io
 
 jobs:
   docker:
     name: Build and push Docker images
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     permissions:
       contents: read
     steps:
@@ -46,7 +49,6 @@ jobs:
         with:
           context: ./backend
           push: true
-          no-cache: true
           tags: |
             ${{ env.BACKEND_IMAGE }}:${{ env.IMAGE_TAG }}
             ${{ env.BACKEND_IMAGE }}:production
@@ -58,6 +60,8 @@ jobs:
         with:
           context: ./frontend
           push: true
+          build-args: |
+            VITE_GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}
           tags: |
             ${{ env.FRONTEND_IMAGE }}:${{ env.IMAGE_TAG }}
             ${{ env.FRONTEND_IMAGE }}:production
@@ -101,7 +105,7 @@ jobs:
           FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}:${{ env.IMAGE_TAG }}
           PORT: 3001
           FRONTEND_PORT: ${{ env.FRONTEND_PORT }}
-          DB_NAME: db0807
+          DB_NAME: db0709
           DB_USER: postgres
           DB_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
@@ -109,12 +113,21 @@ jobs:
           FRONTEND_URL: ${{ env.PRODUCTION_URL }}
           DEFAULT_TENANT_SLUG: demo
           DEFAULT_TENANT_NAME: Demo English Center
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_GRADING_MODEL: gemini-3.5-flash-lite
+          PAYOS_CLIENT_ID: ${{ secrets.PAYOS_CLIENT_ID }}
+          PAYOS_API_KEY: ${{ secrets.PAYOS_API_KEY }}
+          PAYOS_CHECKSUM_KEY: ${{ secrets.PAYOS_CHECKSUM_KEY }}
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          SENDGRID_FROM_EMAIL: ${{ secrets.SENDGRID_FROM_EMAIL }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT }}
-          envs: BACKEND_IMAGE,FRONTEND_IMAGE,PORT,FRONTEND_PORT,DB_NAME,DB_USER,DB_PASSWORD,JWT_SECRET,JWT_EXPIRES_IN,FRONTEND_URL,DEFAULT_TENANT_SLUG,DEFAULT_TENANT_NAME
+          envs: BACKEND_IMAGE,FRONTEND_IMAGE,PORT,FRONTEND_PORT,DB_NAME,DB_USER,DB_PASSWORD,JWT_SECRET,JWT_EXPIRES_IN,FRONTEND_URL,DEFAULT_TENANT_SLUG,DEFAULT_TENANT_NAME,GEMINI_API_KEY,GEMINI_GRADING_MODEL,PAYOS_CLIENT_ID,PAYOS_API_KEY,PAYOS_CHECKSUM_KEY,SENDGRID_API_KEY,SENDGRID_FROM_EMAIL,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET
           script: |
             set -e
             mkdir -p /opt/quanly-trungtam
@@ -138,6 +151,15 @@ jobs:
               echo "FRONTEND_URL=${FRONTEND_URL}"
               echo "DEFAULT_TENANT_SLUG=${DEFAULT_TENANT_SLUG}"
               echo "DEFAULT_TENANT_NAME=${DEFAULT_TENANT_NAME}"
+              echo "GEMINI_API_KEY=${GEMINI_API_KEY}"
+              echo "GEMINI_GRADING_MODEL=${GEMINI_GRADING_MODEL}"
+              echo "PAYOS_CLIENT_ID=${PAYOS_CLIENT_ID}"
+              echo "PAYOS_API_KEY=${PAYOS_API_KEY}"
+              echo "PAYOS_CHECKSUM_KEY=${PAYOS_CHECKSUM_KEY}"
+              echo "SENDGRID_API_KEY=${SENDGRID_API_KEY}"
+              echo "SENDGRID_FROM_EMAIL=${SENDGRID_FROM_EMAIL}"
+              echo "GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}"
+              echo "GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}"
             } > .env.production
 
             docker compose --env-file .env.production -f docker-compose.prod.yml pull
@@ -145,26 +167,31 @@ jobs:
             # Khởi động postgres trước, chờ sẵn sàng
             docker compose --env-file .env.production -f docker-compose.prod.yml up -d postgres
             for i in $(seq 1 30); do
-              if docker compose --env-file .env.production -f docker-compose.prod.yml exec -T postgres pg_isready -U ${DB_USER} -d ${DB_NAME} > /dev/null 2>&1; then
+              if docker compose --env-file .env.production -f docker-compose.prod.yml exec -T postgres pg_isready -U ${DB_USER} > /dev/null 2>&1; then
                 break
               fi
               sleep 2
             done
 
+            # Đảm bảo database tồn tại (nếu đã có sẵn do Postgres khởi tạo thì bỏ qua)
+            docker exec quanly-postgres createdb -U ${DB_USER} ${DB_NAME} 2>/dev/null || true
+
             # Fix 8: Backup DB trước khi chạy migration
             echo "💾 Backing up database before migration..."
             mkdir -p /opt/quanly-trungtam/backups
             BACKUP_FILE="/opt/quanly-trungtam/backups/backup_$(date +%Y%m%d_%H%M%S).sql"
-            docker exec quanly-postgres pg_dump -U ${DB_USER} ${DB_NAME} > "${BACKUP_FILE}"
-            echo "✅ Database backed up to ${BACKUP_FILE}"
+            docker exec quanly-postgres pg_dump -U ${DB_USER} ${DB_NAME} > "${BACKUP_FILE}" || true
+            echo "✅ Database backup step completed"
             # Giữ tối đa 5 bản backup gần nhất
             ls -t /opt/quanly-trungtam/backups/*.sql 2>/dev/null | tail -n +6 | xargs rm -f || true
 
             # Khởi động toàn bộ services
             docker compose --env-file .env.production -f docker-compose.prod.yml up -d
 
-            # Chạy homework migration
+            # Chạy schema & homework migration
             docker compose --env-file .env.production -f docker-compose.prod.yml exec -T backend npm run migrate
+            # Di chuyển bản ghi âm cũ sang recordings/ (nếu có)
+            docker compose --env-file .env.production -f docker-compose.prod.yml exec -T backend npm run migrate:recordings || true
 
             # Fix 3: Health check với rollback tự động nếu thất bại
             HEALTHY=false

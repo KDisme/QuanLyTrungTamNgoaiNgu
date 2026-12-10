@@ -13,8 +13,13 @@ api.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`;
   if (tenant && config.url) {
     config.url = config.url.replace(':tenantSlug', tenant);
-    if (!config.url.startsWith('/:tenantSlug') && !config.url.includes(tenant) && !config.url.startsWith('/portal')) {
-      config.url = `/${tenant}${config.url}`;
+    // M11 FIX: Dùng regex để match chính xác segment đầu tiên của path
+    // Tránh false-positive khi slug là prefix của tên route
+    // (ví dụ: slug="ab" khớp sai với "/abc/something" nếu dùng startsWith)
+    const escapedSlug = tenant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasTenantPrefix = new RegExp(`^/${escapedSlug}(/|$)`).test(config.url);
+    if (!hasTenantPrefix && !config.url.startsWith('/portal')) {
+      config.url = `/${tenant}${config.url.startsWith('/') ? '' : '/'}${config.url}`;
     }
   }
   return config;
@@ -43,9 +48,15 @@ export const authApi = {
   findTenant: (email: string) => api.post('/portal/find-tenant', { email }),
   login: (tenantSlug: string, identifier: string, password: string) =>
   axios.post(`/api/${tenantSlug}/auth/login`, { identifier, password }),
+  googleLogin: (tenantSlug: string, idToken: string) =>
+    axios.post(`/api/${tenantSlug}/auth/google`, { idToken }),
   me: () => api.get('/auth/me'),
   register: (name: string, slug: string, email: string, password: string, fullName?: string) =>
     api.post('/portal/register', { name, slug, email, password, fullName }),
+  sendOtp: (name: string, slug: string, email: string, password: string, fullName?: string) =>
+    api.post('/portal/send-otp', { name, slug, email, password, fullName }),
+  verifyOtp: (email: string, otpCode: string) =>
+    api.post('/portal/verify-otp', { email, otpCode }),
   previewSlug: (name: string) =>
     api.get('/portal/preview-slug', { params: { name } }),
 };
@@ -57,6 +68,7 @@ export const usersApi = {
   update: (id: number, data: object) => api.put(`/users/${id}`, data),
   toggleStatus: (id: number) => api.patch(`/users/${id}/toggle-status`),
   resetPassword: (id: number, password?: string) => api.post(`/users/${id}/reset-password`, { password }),
+  changePassword: (oldPassword: string, newPassword: string) => api.post('/users/change-password', { oldPassword, newPassword }),
   delete: (id: number) => api.delete(`/users/${id}`),
 };
 
@@ -128,6 +140,15 @@ export const feesApi = {
   createExpense: (data: object) => api.post('/expenses', data),
   updateExpense: (id: number, data: object) => api.put(`/expenses/${id}`, data),
   deleteExpense: (id: number) => api.delete(`/expenses/${id}`),
+};
+
+export const payosApi = {
+  createPaymentLink: (feeItemId: number) =>
+    api.post('/payments/create-link', { feeItemId }),
+  getOrderStatus: (orderCode: number) =>
+    api.get(`/payments/status/${orderCode}`),
+  getMyOrders: (feeItemId?: number) =>
+    api.get('/payments/my-orders', { params: feeItemId ? { feeItemId } : undefined }),
 };
 
 export const dashboardApi = {

@@ -1,4 +1,5 @@
 const feeService = require('../services/fee.service');
+const payosService = require('../services/payos.service');
 const pool = require('../config/database');
 
 class FeeController {
@@ -58,6 +59,7 @@ class FeeController {
 
   async getStudentCollections(req, res, next) {
     try {
+      await payosService.syncPendingStudentOrders(req.tenant.id, parseInt(req.params.studentId));
       res.json(await feeService.getStudentCollections(req.tenant.id, parseInt(req.params.studentId)));
     } catch (err) { next(err); }
   }

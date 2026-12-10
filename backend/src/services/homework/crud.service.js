@@ -4,6 +4,7 @@ const activityLogService = require('../activityLog.service');
 const { isTeacherOnly, normalizeAnswerValue } = require('./utils');
 const { normalizeQuestions } = require('./mappers');
 const { isTeacherOfClass } = require('./db-helpers');
+const { assertBelongsToTenant } = require('../../utils/tenantGuard');
 
 function assertDueDateValid(dueDate, previousDueDate) {
   if (dueDate === undefined || dueDate === null || dueDate === '') return;
@@ -216,6 +217,17 @@ module.exports = {
       }
 
       if (!isAdaptive && Array.isArray(data.questions)) {
+        // H4 FIX: Khóa thay đổi cấu trúc câu hỏi nếu đã có bài nộp
+        const submissionCheck = await client.query(
+          `SELECT COUNT(*)::int AS count
+           FROM homework_submissions sub
+           JOIN homework_assignment_students s ON s.id = sub.assignment_student_id
+           WHERE s.assignment_id = $1 AND s.tenant_id = $2 AND sub.status IN ('submitted', 'graded')`,
+          [id, tenantId]
+        );
+        if (submissionCheck.rows[0].count > 0) {
+          throw Object.assign(new Error('Bài tập đã có học viên nộp bài, không thể sửa đổi hoặc xóa danh sách câu hỏi'), { status: 400 });
+        }
         await this._replaceQuestions(client, tenantId, id, data.questions);
       }
       let syncResult = null;
@@ -356,9 +368,18 @@ module.exports = {
   },
 
   async _syncStudents(client, tenantId, assignmentId, classIds = [], studentIds = []) {
-    const ids = new Set((studentIds || []).map(Number).filter(Boolean));
-
+    const rawStudentIds = (studentIds || []).map(Number).filter(Boolean);
     const normalizedClassIds = (Array.isArray(classIds) ? classIds : [classIds]).filter(Boolean).map(Number);
+
+    // C4 FIX: Kiểm tra classIds và studentIds phải thuộc tenant hiện tại
+    if (normalizedClassIds.length) {
+      await assertBelongsToTenant(client, 'classes', normalizedClassIds, tenantId);
+    }
+    if (rawStudentIds.length) {
+      await assertBelongsToTenant(client, 'users', rawStudentIds, tenantId);
+    }
+
+    const ids = new Set(rawStudentIds);
     if (normalizedClassIds.length) {
       const classStudents = await client.query(
         `SELECT DISTINCT student_id FROM class_students WHERE tenant_id=$1 AND class_id = ANY($2::int[]) AND status='active'`,
@@ -398,6 +419,9 @@ module.exports = {
 
   async _replaceClasses(client, tenantId, assignmentId, classIds = []) {
     const normalizedIds = [...new Set((classIds || []).filter(Boolean).map(Number))];
+    if (normalizedIds.length) {
+      await assertBelongsToTenant(client, 'classes', normalizedIds, tenantId);
+    }
     await client.query('DELETE FROM homework_assignment_classes WHERE tenant_id=$1 AND assignment_id=$2', [tenantId, assignmentId]);
     for (const classId of normalizedIds) {
       await client.query(

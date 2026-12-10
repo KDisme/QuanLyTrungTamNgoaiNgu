@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bot, CalendarCheck, CheckCircle2, Eye, FileCheck2, History, Pencil, PlayCircle, Plus, RotateCcw, Save, Search, Send, Trash2, UsersRound } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { classesApi, examSetsApi, mockExamsApi } from '../../api';
-import { Badge, ConfirmDialog, EmptyState, Loading, Modal, StatusBadge } from '../../components/common';
+import { Badge, ConfirmDialog, EmptyState, Loading, Modal, StatusBadge, SecureAudio } from '../../components/common';
 import { useAuth } from '../../hooks/useAuth';
 
 const isManualQuestion = (q: any) => {
@@ -210,7 +210,7 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}><Badge variant="gray">Câu {idx + 1}</Badge><Badge variant="purple">{q.skill}</Badge><span style={{ fontSize: 12, color: 'var(--gray-500)' }}>{q.part}</span></div>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{q.question_text}</div>
                 {ans?.answer_text && <div style={{ whiteSpace: 'pre-wrap', marginBottom: 8 }}><b>Bài làm:</b><br />{ans.answer_text}</div>}
-                {ans?.recording_url && <audio controls src={ans.recording_url} />}
+                {ans?.recording_url && <SecureAudio src={ans.recording_url} />}
                 <div><b>Điểm:</b> {ans?.score ?? 0}</div>
                 {getAnswerFeedback(ans) && <div style={{ marginTop: 6 }}><b>Nhận xét câu này:</b> {getAnswerFeedback(ans)}</div>}
                 {gradingsByQuestion.get(Number(q.id))?.achievement_percent != null && (
@@ -360,7 +360,7 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
               <div style={{ background: 'var(--gray-50)', border: '1px solid var(--gray-200)', borderRadius: 10, padding: 10, marginBottom: 10 }}>
                 <b>Bài làm của học viên:</b>
                 {ans?.answer_text ? <div style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{ans.answer_text}</div> : <div style={{ color: 'var(--gray-500)', marginTop: 6 }}>Chưa có câu trả lời dạng text.</div>}
-                {ans?.recording_url && <div style={{ marginTop: 8 }}><audio controls src={ans.recording_url} /></div>}
+                {ans?.recording_url && <div style={{ marginTop: 8 }}><SecureAudio src={ans.recording_url} /></div>}
                 {ai?.transcript && <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}><b>Transcript AI:</b><br />{ai.transcript}</div>}
                 {ai?.analysis_metadata?.transcriptConfidence != null && <div style={{ marginTop: 4, fontSize: 12, color: 'var(--gray-500)' }}>Độ tin cậy phiên âm: {Math.round(Number(ai.analysis_metadata.transcriptConfidence) * 100)}%</div>}
               </div>

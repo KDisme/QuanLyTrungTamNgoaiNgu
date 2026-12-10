@@ -1,13 +1,22 @@
+const crypto = require('crypto');
 const pool = require('../config/database');
 const authService = require('./auth.service');
 const activityLogService = require('./activityLog.service');
 
 class UserService {
+  _generateSecurePassword() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    let pwd = '';
+    for (let i = 0; i < 8; i++) {
+      pwd += chars.charAt(crypto.randomInt(0, chars.length));
+    }
+    return `Tt@${pwd}`;
+  }
   async getAll(tenantId, { role, status, search, branchId, page = 1, limit = 20 }) {
     const safePage = Math.max(parseInt(page, 10) || 1, 1);
     const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
     const offset = (safePage - 1) * safeLimit;
-    const conditions = ['u.tenant_id = $1'];
+    const conditions = ['u.tenant_id = $1', '(u.deleted_at IS NULL)'];
     const params = [tenantId];
     let idx = 2;
 
@@ -131,6 +140,17 @@ class UserService {
       const normalizedEmail = email ? String(email).trim().toLowerCase() : null;
       const normalizedPhone = phone ? String(phone).trim() : null;
 
+      // C2 FIX: Whitelist role — staff không được tạo admin
+      const actorRoles = actor?.roles || [];
+      const isActorAdmin = actorRoles.includes('admin');
+      const ALLOWED_ROLES = ['admin', 'teacher', 'student', 'staff'];
+      const STAFF_ALLOWED_ROLES = ['teacher', 'student', 'staff']; // staff không được tạo admin
+      const requestedRoles = [...new Set(roles)].filter((r) => ALLOWED_ROLES.includes(r));
+      const safeRoles = isActorAdmin ? requestedRoles : requestedRoles.filter((r) => STAFF_ALLOWED_ROLES.includes(r));
+      if (!isActorAdmin && requestedRoles.includes('admin')) {
+        throw Object.assign(new Error('Không có quyền tạo tài khoản Admin'), { status: 403 });
+      }
+
       if (normalizedEmail) {
         const emailCheck = await client.query(
           'SELECT 1 FROM users WHERE tenant_id = $1 AND LOWER(email) = $2',
@@ -144,7 +164,9 @@ class UserService {
       // Never leave password_hash NULL — a NULL hash makes the account permanently unable to log in
       // with no way for admin to notice until the user tries and fails. Always default it server-side
       // too, instead of relying solely on the frontend to supply a fallback password.
-      const effectivePassword = (password && String(password).trim()) ? String(password).trim() : 'Default@123';
+      // H2 FIX: Không dùng mật khẩu cứng 'Default@123'. Nếu admin không nhập, sinh mật khẩu ngẫu nhiên an toàn
+      const isAutoPassword = !(password && String(password).trim());
+      const effectivePassword = isAutoPassword ? this._generateSecurePassword() : String(password).trim();
       const passwordHash = await authService.hashPassword(effectivePassword);
 
       const userResult = await client.query(
@@ -154,7 +176,7 @@ class UserService {
       );
       const user = userResult.rows[0];
 
-      for (const role of roles) {
+      for (const role of safeRoles) {
         await client.query(
           'INSERT INTO roles (tenant_id, user_id, role_type) VALUES ($1,$2,$3)',
           [tenantId, user.id, role]
@@ -195,10 +217,14 @@ class UserService {
         entityType: 'user',
         entityId: user.id,
         entityName: user.full_name,
-        description: `đã tạo tài khoản "${user.full_name}" (${(data.roles || []).join(', ')})`,
+        description: `đã tạo tài khoản "${user.full_name}" (${safeRoles.join(', ')})`,
       }).catch((err) => console.error('Failed to log user creation:', err));
 
-      return this.getById(tenantId, user.id);
+      const createdUser = await this.getById(tenantId, user.id);
+      if (isAutoPassword && createdUser) {
+        createdUser.temporaryPassword = effectivePassword;
+      }
+      return createdUser;
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -206,6 +232,7 @@ class UserService {
       client.release();
     }
   }
+
 
   async update(tenantId, userId, data, actor) {
     const client = await pool.connect();
@@ -221,6 +248,15 @@ class UserService {
         return null;
       }
       const current = currentResult.rows[0];
+
+      // C2 FIX: Chặn người dùng không phải admin sửa tài khoản của Admin
+      const targetRolesResult = await client.query('SELECT role_type FROM roles WHERE user_id=$1 AND tenant_id=$2', [userId, tenantId]);
+      const targetRoles = targetRolesResult.rows.map(r => r.role_type);
+      const isActorAdmin = (actor?.roles || []).includes('admin');
+      if (targetRoles.includes('admin') && !isActorAdmin) {
+        await client.query('ROLLBACK');
+        throw Object.assign(new Error('Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa tài khoản Admin'), { status: 403 });
+      }
 
       const fullName = data.fullName ?? data.full_name ?? current.full_name;
       const normalizedEmail = data.email !== undefined
@@ -383,8 +419,31 @@ class UserService {
 
   async delete(tenantId, userId, actor) {
     const info = await pool.query('SELECT full_name FROM users WHERE id=$1 AND tenant_id=$2', [userId, tenantId]);
+    if (!info.rows.length) return false;
+
+    // C2 FIX: Không cho phép xoá tài khoản Admin nếu người thực hiện không phải Admin
+    const targetRolesResult = await pool.query('SELECT role_type FROM roles WHERE user_id=$1 AND tenant_id=$2', [userId, tenantId]);
+    const targetRoles = targetRolesResult.rows.map(r => r.role_type);
+    const isActorAdmin = (actor?.roles || []).includes('admin');
+    if (targetRoles.includes('admin') && !isActorAdmin) {
+      throw Object.assign(new Error('Chỉ Quản trị viên (Admin) mới có quyền xoá tài khoản Admin'), { status: 403 });
+    }
+
+    // M7 FIX: Xóa mềm (soft delete), gắn suffix vào email để giải phóng email gốc cho việc đăng ký lại
     const result = await pool.query(
-      'DELETE FROM users WHERE id=$1 AND tenant_id=$2 RETURNING id',
+      `UPDATE users
+       SET is_active = FALSE,
+           deleted_at = NOW(),
+           email = email || '.deleted.' || id || '.' || EXTRACT(EPOCH FROM NOW())::BIGINT,
+           updated_at = NOW()
+       WHERE id = $1 AND tenant_id = $2
+       RETURNING id`,
+      [userId, tenantId]
+    );
+
+    // M7: Huỷ ghi danh lớp học còn active
+    await pool.query(
+      `UPDATE class_students SET status = 'dropped' WHERE student_id = $1 AND tenant_id = $2 AND status = 'active'`,
       [userId, tenantId]
     );
 
@@ -394,7 +453,7 @@ class UserService {
         entityType: 'user',
         entityId: userId,
         entityName: info.rows[0].full_name,
-        description: `đã xoá tài khoản "${info.rows[0].full_name}"`,
+        description: `đã vô hiệu hoá (xoá mềm) tài khoản "${info.rows[0].full_name}"`,
       }).catch((err) => console.error('Failed to log user deletion:', err));
     }
 
@@ -402,10 +461,18 @@ class UserService {
   }
 
   async _genCode(client, tenantId, prefix, table, column) {
+    // M7 FIX: Tìm số lớn nhất từ các mã hiện có thay vì COUNT(*) để tránh sinh trùng mã sau khi xóa
+    const safeCol = column || 'id';
     const result = await client.query(
-      `SELECT COUNT(*) FROM ${table} WHERE tenant_id=$1`, [tenantId]
+      `SELECT COALESCE(
+         MAX(NULLIF(SUBSTRING(${safeCol} FROM '[0-9]+'), '')::INTEGER),
+         0
+       ) AS max_num
+       FROM ${table}
+       WHERE tenant_id = $1 AND ${safeCol} LIKE $2 || '%'`,
+      [tenantId, prefix]
     );
-    const num = parseInt(result.rows[0].count) + 1;
+    const num = parseInt(result.rows[0].max_num, 10) + 1;
     return `${prefix}${String(num).padStart(4, '0')}`;
   }
 
@@ -474,7 +541,7 @@ class UserService {
   }
 
   async resetPassword(tenantId, userId, newPassword, actor) {
-    const password = (newPassword && String(newPassword).trim()) ? String(newPassword).trim() : 'Default@123';
+    const password = (newPassword && String(newPassword).trim()) ? String(newPassword).trim() : this._generateSecurePassword();
     const passwordHash = await authService.hashPassword(password);
     const result = await pool.query(
       `UPDATE users SET password_hash=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3 RETURNING id, full_name`,
@@ -492,6 +559,26 @@ class UserService {
     }).catch((err) => console.error('Failed to log password reset:', err));
 
     return { id: userId, temporaryPassword: password };
+  }
+
+  // H2 FIX: Thêm chức năng tự đổi mật khẩu cho người dùng
+  async changePassword(tenantId, userId, oldPassword, newPassword) {
+    if (!newPassword || String(newPassword).length < 6) {
+      throw Object.assign(new Error('Mật khẩu mới phải có ít nhất 6 ký tự'), { status: 400 });
+    }
+    const userRes = await pool.query('SELECT password_hash FROM users WHERE id=$1 AND tenant_id=$2', [userId, tenantId]);
+    if (!userRes.rows.length) throw Object.assign(new Error('User not found'), { status: 404 });
+    const currentHash = userRes.rows[0].password_hash;
+    if (currentHash) {
+      const bcrypt = require('bcryptjs');
+      const valid = await bcrypt.compare(oldPassword, currentHash);
+      if (!valid) {
+        throw Object.assign(new Error('Mật khẩu hiện tại không chính xác'), { status: 400 });
+      }
+    }
+    const newHash = await authService.hashPassword(newPassword);
+    await pool.query('UPDATE users SET password_hash=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3', [newHash, userId, tenantId]);
+    return { success: true, message: 'Đổi mật khẩu thành công' };
   }
 }
 

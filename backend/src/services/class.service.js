@@ -1,5 +1,6 @@
 const pool = require('../config/database');
 const activityLogService = require('./activityLog.service');
+const { assertBelongsToTenant, assertSingleBelongsToTenant } = require('../utils/tenantGuard');
 
 class ClassService {
   async getNextCode(tenantId) {
@@ -14,7 +15,9 @@ class ClassService {
   }
 
   async getAll(tenantId, { search, branchId, type, status, teacherId, page = 1, limit = 20 }, user = null) {
-    const offset = (page - 1) * limit;
+    const safePage = Math.max(parseInt(page, 10) || 1, 1);
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+    const offset = (safePage - 1) * safeLimit;
     const conditions = ['c.tenant_id = $1'];
     const params = [tenantId];
     let idx = 2;
@@ -42,10 +45,10 @@ class ClassService {
 
     const result = await pool.query(
       `SELECT c.*, b.name as branch_name, b.code as branch_code,
-              COUNT(DISTINCT cs.student_id) as student_count,
-              COUNT(DISTINCT ct.teacher_id) as teacher_count,
-              COUNT(DISTINCT s.id) as total_sessions,
-              COUNT(DISTINCT CASE WHEN s.status='completed' THEN s.id END) as completed_sessions,
+              COALESCE(cs_agg.student_count, 0) as student_count,
+              COALESCE(ct_agg.teacher_count, 0) as teacher_count,
+              COALESCE(s_agg.total_sessions, 0) as total_sessions,
+              COALESCE(s_agg.completed_sessions, 0) as completed_sessions,
               (SELECT u.full_name FROM class_teachers ct2
                JOIN users u ON u.id = ct2.teacher_id
                WHERE ct2.class_id = c.id
@@ -59,17 +62,29 @@ class ClassService {
                WHERE cws2.class_id = c.id) AS time_ranges
        FROM classes c
        JOIN branches b ON b.id = c.branch_id
-       LEFT JOIN class_students cs ON cs.class_id = c.id AND cs.status='active'
-       LEFT JOIN class_teachers ct ON ct.class_id = c.id
-       LEFT JOIN schedules s ON s.class_id = c.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as student_count
+         FROM class_students cs
+         WHERE cs.class_id = c.id AND cs.status = 'active'
+       ) cs_agg ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as teacher_count
+         FROM class_teachers ct
+         WHERE ct.class_id = c.id
+       ) ct_agg ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as total_sessions,
+                COUNT(*) FILTER (WHERE s.status = 'completed') as completed_sessions
+         FROM schedules s
+         WHERE s.class_id = c.id
+       ) s_agg ON true
        WHERE ${where}
-       GROUP BY c.id, b.name, b.code
        ORDER BY c.created_at DESC
        LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...params, limit, offset]
+      [...params, safeLimit, offset]
     );
 
-    return { total: parseInt(countResult.rows[0].count), page, limit, classes: result.rows };
+    return { total: parseInt(countResult.rows[0].count), page: safePage, limit: safeLimit, classes: result.rows };
   }
 
   async getById(tenantId, classId, user = null) {
@@ -106,7 +121,7 @@ class ClassService {
              FROM class_students cs
              JOIN users u ON u.id = cs.student_id
              LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.tenant_id = u.tenant_id
-             WHERE cs.class_id = $1 ORDER BY u.full_name`,
+             WHERE cs.class_id = $1 AND (u.deleted_at IS NULL) ORDER BY u.full_name`,
             [classId]
           ),
       pool.query(
@@ -152,6 +167,19 @@ class ClassService {
 
       this._validateClassPayload(data);
       await this._assertNameNotDuplicate(client, tenantId, name);
+
+      // C4 FIX: Kiểm tra branchId, teacherIds, roomIds phải thuộc tenant
+      if (branchId) {
+        await assertSingleBelongsToTenant(client, 'branches', branchId, tenantId);
+      }
+      if (Array.isArray(teacherIds) && teacherIds.length > 0) {
+        await assertBelongsToTenant(client, 'users', teacherIds, tenantId);
+      }
+      const roomIds = (weeklySchedules || []).map((w) => w.roomId || w.room_id).filter(Boolean);
+      if (roomIds.length > 0) {
+        await assertBelongsToTenant(client, 'rooms', roomIds, tenantId);
+      }
+
       const finalBranchId = branchId || await this._getDefaultBranchId(client, tenantId);
 
       let code = data.code?.trim();
@@ -243,6 +271,19 @@ class ClassService {
       }
 
       await this._assertNameNotDuplicate(client, tenantId, name, classId);
+
+      // C4 FIX: Kiểm tra branchId, teacherIds, roomIds phải thuộc tenant
+      if (branchId) {
+        await assertSingleBelongsToTenant(client, 'branches', branchId, tenantId);
+      }
+      if (Array.isArray(teacherIds) && teacherIds.length > 0) {
+        await assertBelongsToTenant(client, 'users', teacherIds, tenantId);
+      }
+      const roomIds = (weeklySchedules || []).map((w) => w.roomId || w.room_id).filter(Boolean);
+      if (roomIds.length > 0) {
+        await assertBelongsToTenant(client, 'rooms', roomIds, tenantId);
+      }
+
       const finalBranchId = branchId || currentResult.rows[0].branch_id || await this._getDefaultBranchId(client, tenantId);
 
       const result = await client.query(
@@ -262,13 +303,54 @@ class ClassService {
         }
       }
 
+      // H5 FIX: Tự động cập nhật lịch học khi lịch tuần mẫu, ngày bắt đầu hoặc số buổi thay đổi
+      let weeklyChanged = false;
+      let effectiveWeekly = weeklySchedules;
+      const curWeekly = await client.query(
+        `SELECT weekday, to_char(start_time, 'HH24:MI') as start_time, to_char(end_time, 'HH24:MI') as end_time, room_id
+         FROM class_weekly_schedules WHERE class_id=$1 AND tenant_id=$2 ORDER BY weekday, start_time`,
+        [classId, tenantId]
+      );
+
       if (Array.isArray(weeklySchedules)) {
-        await this._replaceWeeklySchedules(client, tenantId, classId, weeklySchedules);
+        const normIncoming = weeklySchedules.map((w) => ({
+          weekday: parseInt(w.weekday, 10),
+          start_time: (w.startTime || w.start_time || '').slice(0, 5),
+          end_time: (w.endTime || w.end_time || '').slice(0, 5),
+          room_id: w.roomId || w.room_id ? Number(w.roomId || w.room_id) : null,
+        })).sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+
+        const normCur = curWeekly.rows.map((w) => ({
+          weekday: parseInt(w.weekday, 10),
+          start_time: (w.start_time || '').slice(0, 5),
+          end_time: (w.end_time || '').slice(0, 5),
+          room_id: w.room_id ? Number(w.room_id) : null,
+        }));
+
+        weeklyChanged = JSON.stringify(normIncoming) !== JSON.stringify(normCur);
+        if (weeklyChanged) {
+          await this._replaceWeeklySchedules(client, tenantId, classId, weeklySchedules);
+        }
+      } else {
+        effectiveWeekly = curWeekly.rows.map((r) => ({
+          weekday: r.weekday,
+          startTime: r.start_time,
+          endTime: r.end_time,
+          roomId: r.room_id,
+        }));
+      }
+
+      const prevStart = currentResult.rows[0].start_date ? new Date(currentResult.rows[0].start_date).toISOString().slice(0, 10) : null;
+      const nextStart = dateRange.startDate ? new Date(dateRange.startDate).toISOString().slice(0, 10) : null;
+      const startDateChanged = prevStart !== nextStart;
+      const sessionsChanged = expectedSessions != null && Number(expectedSessions) !== Number(currentResult.rows[0].expected_sessions);
+
+      if (weeklyChanged || startDateChanged || sessionsChanged) {
         await this._syncSchedulesAfterClassUpdate(client, tenantId, classId, {
           classType,
           expectedSessions,
           dateRange,
-          weeklySchedules,
+          weeklySchedules: effectiveWeekly,
           teacherIds,
         });
       }

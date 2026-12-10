@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const {
   resolveTenant,
   authenticate,
@@ -28,12 +29,19 @@ const notificationCtrl = require('../controllers/notification.controller');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+
+// Thư mục chứa file đề thi (media của đề)
 const uploadDir = path.join(__dirname, '../../uploads/exams');
 fs.mkdirSync(uploadDir, { recursive: true });
+
+// N2 FIX: Thư mục riêng cho bản ghi âm của học viên (phân quyền theo DB)
+const recordingsDir = path.join(__dirname, '../../uploads/recordings');
+fs.mkdirSync(recordingsDir, { recursive: true });
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => cb(null, uploadDir),
-    filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random()*1e9)}${path.extname(file.originalname || '')}`),
+    filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname || '')}`),
   }),
   limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
@@ -44,8 +52,75 @@ const upload = multer({
     cb(Object.assign(new Error('Chỉ cho phép upload hình ảnh (jpg/png/gif/webp), audio (mp3/wav/ogg/m4a/webm/aac) hoặc PDF'), { status: 400 }));
   },
 });
+
+// N2 FIX: Multer riêng cho ghi âm speaking — chỉ audio, lưu vào uploads/recordings/
+const uploadRecording = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, recordingsDir),
+    filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname || '')}`),
+  }),
+  limits: { fileSize: 100 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (!/^audio\//.test(file.mimetype)) {
+      return cb(Object.assign(new Error('Chỉ cho phép upload file audio cho phần Speaking'), { status: 400 }));
+    }
+    cb(null, true);
+  },
+});
 const activityLogCtrl = require('../controllers/activityLog.controller');
 const authenticateStream = require('../middlewares/authenticateStream');
+const payosCtrl = require('../controllers/payos.controller');
+
+// ─── H1 & R2 FIX: Rate limiters tách riêng từng endpoint, key theo IP (chuẩn hóa IPv6) + Email ───
+const buildIpAccountKey = (extractAccount) => (req) => {
+  const clientIp = req.ip ? ipKeyGenerator(req.ip) : 'ip';
+  const account = String(extractAccount(req) || '').trim().toLowerCase();
+  return `${clientIp}_${account}`;
+};
+
+const findTenantLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60, // 60 lần tra cứu tenant / 15 phút
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Quá nhiều yêu cầu tìm kiếm trung tâm. Vui lòng thử lại sau.' },
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 phút
+  max: 15,                   // tối đa 15 lần login sai/15 phút cho cùng 1 tài khoản
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: buildIpAccountKey((req) => req.body?.identifier || req.body?.email),
+  message: { message: 'Quá nhiều lần đăng nhập không thành công. Vui lòng thử lại sau 15 phút.' },
+});
+
+const googleLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Quá nhiều yêu cầu đăng nhập Google. Vui lòng thử lại sau.' },
+});
+
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 phút
+  max: 5,                    // tối đa 5 lần gửi OTP/15 phút cho cùng 1 email
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: buildIpAccountKey((req) => req.body?.email),
+  message: { message: 'Quá nhiều yêu cầu gửi OTP cho email này. Vui lòng thử lại sau 15 phút.' },
+});
+
+const otpVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 phút
+  max: 10,                   // tối đa 10 lần verify OTP/15 phút
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: buildIpAccountKey((req) => req.body?.email),
+  message: { message: 'Quá nhiều lần xác thực OTP. Vui lòng thử lại sau 15 phút.' },
+});
+// ──────────────────────────────────────────────────────────────────────────────
 
 // Upload Excel giữ trong RAM (không ghi ổ đĩa) — file thường nhỏ, chỉ dùng đọc 1 lần rồi bỏ.
 const uploadExcel = multer({
@@ -59,17 +134,21 @@ const uploadExcel = multer({
 });
 
 // ---- PORTAL (no tenant) ----
-router.post('/portal/find-tenant', authCtrl.portalFindTenant);
-router.post('/portal/register', authCtrl.registerTenant);
+// H1 FIX: Áp dụng rate limit riêng biệt cho từng endpoint portal
+router.post('/portal/find-tenant', findTenantLimiter, authCtrl.portalFindTenant);
+router.post('/portal/send-otp', otpLimiter, authCtrl.sendOtp);
+router.post('/portal/verify-otp', otpVerifyLimiter, authCtrl.verifyOtp);
 router.get('/portal/preview-slug', authCtrl.previewSlug);
 
 // ---- TENANT-SCOPED ROUTES ----
 const tenantRouter = express.Router({ mergeParams: true });
 router.use('/:tenantSlug', resolveTenant, tenantRouter);
 
-// Auth
-tenantRouter.post('/auth/login', authCtrl.login);
+// Auth – H1 FIX: rate limit login riêng biệt
+tenantRouter.post('/auth/login', loginLimiter, authCtrl.login);
+tenantRouter.post('/auth/google', googleLimiter, authCtrl.googleLogin);
 tenantRouter.get('/auth/me', authenticate, authCtrl.me);
+
 
 // Users
 tenantRouter.get('/users', authenticate, requireRole('admin', 'staff'), userCtrl.getAll);
@@ -78,6 +157,7 @@ tenantRouter.post('/users', authenticate, requireRole('admin', 'staff'), userCtr
 tenantRouter.put('/users/:id', authenticate, requireSelfOrRole('id', 'admin', 'staff'), userCtrl.update);
 tenantRouter.patch('/users/:id/toggle-status', authenticate, requireRole('admin'), userCtrl.toggleStatus);
 tenantRouter.post('/users/:id/reset-password', authenticate, requireRole('admin'), userCtrl.resetPassword);
+tenantRouter.post('/users/change-password', authenticate, userCtrl.changePassword);
 tenantRouter.delete('/users/:id', authenticate, requireRole('admin'), userCtrl.delete);
 
 // Branches
@@ -144,6 +224,16 @@ tenantRouter.post('/expenses', authenticate, requireRole('admin', 'staff'), feeC
 tenantRouter.put('/expenses/:id', authenticate, requireRole('admin', 'staff'), feeCtrl.updateExpense);
 tenantRouter.delete('/expenses/:id', authenticate, requireRole('admin'), feeCtrl.deleteExpense);
 
+// PayOS Online Payments
+// Webhook: KHÔNG cần authenticate (PayOS server gọi trực tiếp, bảo mật bằng checksum)
+tenantRouter.post('/payments/webhook', payosCtrl.handleWebhook);
+// Student tạo link thanh toán
+tenantRouter.post('/payments/create-link', authenticate, requireRole('student'), payosCtrl.createPaymentLink);
+// Polling trạng thái đơn hàng (student hoặc admin)
+tenantRouter.get('/payments/status/:orderCode', authenticate, payosCtrl.getOrderStatus);
+// Học viên xem lịch sử đơn của mình
+tenantRouter.get('/payments/my-orders', authenticate, requireRole('student'), payosCtrl.getMyOrders);
+
 
 // Exams / Mock test module
 tenantRouter.get('/exam-formats', authenticate, examCtrl.getFormats);
@@ -171,7 +261,8 @@ tenantRouter.post('/mock-exam-students/:mockExamStudentId/start', authenticate, 
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/reset-in-progress', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), examCtrl.resetInProgressAttempt);
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/save-answer', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), examCtrl.saveAnswer);
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/save-answers', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), examCtrl.saveAnswersBatch);
-tenantRouter.post('/mock-exam-students/:mockExamStudentId/recording', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), upload.single('file'), examCtrl.uploadSubmissionRecording);
+tenantRouter.post('/mock-exam-students/:mockExamStudentId/recording', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), uploadRecording.single('file'), examCtrl.uploadSubmissionRecording);
+
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/submit', authenticate, requireMockExamStudentAccess('mockExamStudentId', { write: true }), examCtrl.submitAnswers);
 tenantRouter.patch('/mock-exam-students/:mockExamStudentId/grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.gradeStudent); // #16: staff removed — only admin/teacher may grade
 tenantRouter.post('/mock-exam-students/:mockExamStudentId/ai-grade', authenticate, requireRole('admin', 'teacher'), requireMockExamStudentAccess('mockExamStudentId'), examCtrl.runAiGrading);

@@ -168,3 +168,6 @@ export function ConfirmDialog({ message, onConfirm, onCancel }: ConfirmProps) {
     </Modal>
   );
 }
+
+export { SecureAudio } from './SecureAudio';
+export { ChangePasswordModal } from './ChangePasswordModal';

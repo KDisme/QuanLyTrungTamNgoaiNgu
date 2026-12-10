@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Building2, Eye, EyeOff, CheckCircle2, ArrowRight, Loader2 } from 'lucide-react';
+import { Building2, Eye, EyeOff, CheckCircle2, ArrowRight, ArrowLeft, Loader2, Mail, RefreshCw, ShieldCheck } from 'lucide-react';
 import { authApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
 import toast from 'react-hot-toast';
 
-/** Slugify client-side để preview (phải khớp với logic server) */
+/** Slugify client-side để preview (khớp với server) */
 function slugifyPreview(text: string): string {
   return text
     .normalize('NFD')
@@ -44,7 +44,9 @@ const PAGE_STYLE = `
     box-shadow: 0 8px 40px rgba(0,0,0,0.10);
     padding: 40px 36px;
     width: 100%;
-    max-width: 460px;
+    max-width: 480px;
+    position: relative;
+    transition: all 0.3s ease;
   }
   .register-logo {
     width: 52px; height: 52px;
@@ -55,7 +57,7 @@ const PAGE_STYLE = `
     color: white;
   }
   .register-title { text-align: center; font-size: 22px; font-weight: 800; margin-bottom: 4px; color: #1e293b; }
-  .register-subtitle { text-align: center; color: #64748b; font-size: 13.5px; margin-bottom: 28px; }
+  .register-subtitle { text-align: center; color: #64748b; font-size: 13.5px; margin-bottom: 24px; line-height: 1.5; }
   .slug-preview {
     margin-top: 8px;
     padding: 9px 13px;
@@ -79,6 +81,72 @@ const PAGE_STYLE = `
   .register-footer a:hover { text-decoration: underline; }
   .strength-bar { display: flex; gap: 4px; margin-top: 6px; }
   .strength-bar span { flex: 1; height: 3px; border-radius: 99px; transition: background .3s; }
+  
+  /* OTP Step styles */
+  .otp-container {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    margin: 24px 0 16px;
+  }
+  .otp-digit-input {
+    width: 48px;
+    height: 54px;
+    text-align: center;
+    font-size: 24px;
+    font-weight: 700;
+    font-family: monospace;
+    border: 2px solid #cbd5e1;
+    border-radius: 12px;
+    background: #f8fafc;
+    color: #1e293b;
+    transition: all 0.2s;
+  }
+  .otp-digit-input:focus {
+    border-color: #6366f1;
+    background: #ffffff;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+    outline: none;
+  }
+  .otp-info-box {
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 13px;
+    color: #166534;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .otp-timer {
+    text-align: center;
+    font-size: 13px;
+    color: #64748b;
+    margin-bottom: 20px;
+  }
+  .otp-timer strong {
+    color: #4f46e5;
+  }
+  .resend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: none;
+    border: none;
+    color: #4f46e5;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 13px;
+    padding: 4px 8px;
+    border-radius: 6px;
+  }
+  .resend-btn:disabled {
+    color: #94a3b8;
+    cursor: not-allowed;
+  }
+
   .success-screen { text-align: center; padding: 12px 0; }
   .success-screen .check-icon { color: #10b981; margin: 0 auto 16px; display: block; }
   .success-screen h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; color: #1e293b; }
@@ -102,6 +170,9 @@ export default function RegisterPage() {
   const navigate = useNavigate();
   const { login: authLogin } = useAuth();
 
+  // Step state: 'form' | 'otp' | 'success'
+  const [step, setStep] = useState<'form' | 'otp' | 'success'>('form');
+
   const [form, setForm] = useState({ name: '', slug: '', email: '', password: '', confirmPassword: '' });
   const [showPw, setShowPw] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
@@ -111,7 +182,34 @@ export default function RegisterPage() {
   const [slugAvailable, setSlugAvailable] = useState<boolean | null>(null);
   const [success, setSuccess] = useState<{ tenantSlug: string; tenantName: string } | null>(null);
 
+  // OTP State
+  const [otp, setOtp] = useState<string[]>(['', '', '', '', '', '']);
+  const otpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
+  const [countdown, setCountdown] = useState(600); // 10 minutes (600s)
+  const [resendCooldown, setResendCooldown] = useState(60); // 60s cooldown for resend
+  const [verifying, setVerifying] = useState(false);
+  const [resending, setResending] = useState(false);
+
   const debouncedSlug = useDebounce(form.slug, 400);
+
+  // Countdown timers for OTP step
+  useEffect(() => {
+    if (step !== 'otp') return;
+    const timer = setInterval(() => {
+      setCountdown(c => (c > 0 ? c - 1 : 0));
+      setResendCooldown(c => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [step]);
+
+  // Focus input 0 on entering OTP step
+  useEffect(() => {
+    if (step === 'otp') {
+      setTimeout(() => {
+        otpInputsRef.current[0]?.focus();
+      }, 150);
+    }
+  }, [step]);
 
   // Check slug availability when slug changes
   useEffect(() => {
@@ -145,7 +243,6 @@ export default function RegisterPage() {
 
   const handleSlugChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
-    // Tự động chuyển thường, loại bỏ ký tự lạ, thay khoảng trắng thành dấu -
     const cleanSlug = val
       .toLowerCase()
       .replace(/đ/gi, 'd')
@@ -169,7 +266,8 @@ export default function RegisterPage() {
 
   const pwStrength = getPasswordStrength(form.password);
 
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
+  // Xử lý gửi OTP khi submit form bước 1
+  const handleSendOtp = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
     const { name, slug, email, password, confirmPassword } = form;
     if (!name.trim() || !slug.trim() || !email.trim() || !password) {
@@ -184,61 +282,231 @@ export default function RegisterPage() {
 
     setLoading(true);
     try {
-      const res = await authApi.register(name.trim(), slug.trim(), email.trim().toLowerCase(), password);
-      const { token, tenant, user } = res.data;
-
-      // Lưu vào auth context để đăng nhập luôn
-      authLogin(token, user, tenant.slug, tenant.name);
-
-      setSuccess({ tenantSlug: tenant.slug, tenantName: tenant.name });
+      await authApi.sendOtp(name.trim(), slug.trim(), email.trim().toLowerCase(), password, name.trim());
+      toast.success('Mã xác thực OTP đã được gửi về email của bạn!');
+      setStep('otp');
+      setCountdown(600);
+      setResendCooldown(60);
+      setOtp(['', '', '', '', '', '']);
     } catch (err: any) {
-      const msg = err.response?.data?.message || 'Đăng ký không thành công. Vui lòng thử lại.';
+      const msg = err.response?.data?.message || 'Không thể gửi mã xác thực. Vui lòng thử lại.';
       toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [form, authLogin]);
+  }, [form]);
+
+  // Xử lý gửi lại OTP
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || resending) return;
+    setResending(true);
+    try {
+      const { name, slug, email, password } = form;
+      await authApi.sendOtp(name.trim(), slug.trim(), email.trim().toLowerCase(), password, name.trim());
+      toast.success('Đã gửi lại mã OTP mới!');
+      setCountdown(600);
+      setResendCooldown(60);
+      setOtp(['', '', '', '', '', '']);
+      otpInputsRef.current[0]?.focus();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể gửi lại mã OTP.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  // Thay đổi từng ô OTP
+  const handleOtpChange = (index: number, val: string) => {
+    // Chỉ cho phép nhập số
+    const clean = val.replace(/\D/g, '');
+    if (!clean) {
+      const newOtp = [...otp];
+      newOtp[index] = '';
+      setOtp(newOtp);
+      return;
+    }
+
+    // Nếu người dùng paste chuỗi nhiều ký tự (vd: "123456")
+    if (clean.length > 1) {
+      const chars = clean.slice(0, 6).split('');
+      const newOtp = [...otp];
+      chars.forEach((c, i) => {
+        if (index + i < 6) newOtp[index + i] = c;
+      });
+      setOtp(newOtp);
+      const nextFocus = Math.min(index + chars.length, 5);
+      otpInputsRef.current[nextFocus]?.focus();
+      return;
+    }
+
+    const newOtp = [...otp];
+    newOtp[index] = clean;
+    setOtp(newOtp);
+
+    // Tự động focus sang ô kế tiếp
+    if (index < 5 && clean) {
+      otpInputsRef.current[index + 1]?.focus();
+    }
+  };
+
+  // Bấm phím Backspace để lùi ô
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otp[index] && index > 0) {
+      otpInputsRef.current[index - 1]?.focus();
+    }
+  };
+
+  // Xác thực OTP và hoàn tất đăng ký
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const otpCode = otp.join('');
+    if (otpCode.length !== 6) {
+      return toast.error('Vui lòng nhập đủ 6 chữ số mã OTP');
+    }
+
+    setVerifying(true);
+    try {
+      const res = await authApi.verifyOtp(form.email.trim().toLowerCase(), otpCode);
+      const { token, tenant, user } = res.data;
+
+      // Lưu auth context
+      authLogin(token, user, tenant.slug, tenant.name);
+
+      setSuccess({ tenantSlug: tenant.slug, tenantName: tenant.name });
+      setStep('success');
+      toast.success('Xác thực tài khoản thành công!');
+    } catch (err: any) {
+      const msg = err.response?.data?.message || 'Mã OTP không đúng hoặc đã hết hạn.';
+      toast.error(msg);
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   // Tự động chuyển trang sau khi đăng ký thành công
   useEffect(() => {
-    if (!success) return;
+    if (step !== 'success' || !success) return;
     const t = setTimeout(() => {
       navigate(`/${success.tenantSlug}/admin/dashboard`, { replace: true });
     }, 3000);
     return () => clearTimeout(t);
-  }, [success, navigate]);
+  }, [step, success, navigate]);
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  };
 
   return (
     <div className="register-page">
       <style>{PAGE_STYLE}</style>
       <div className="register-card">
         <div className="register-logo">
-          <Building2 size={26} />
+          {step === 'otp' ? <ShieldCheck size={28} /> : <Building2 size={26} />}
         </div>
 
-        {success ? (
+        {/* STEP 3: SUCCESS */}
+        {step === 'success' && success ? (
           <div className="success-screen">
             <CheckCircle2 size={56} className="check-icon" />
             <h3>Đăng ký thành công! 🎉</h3>
-            <p>Trung tâm <strong>{success.tenantName}</strong> đã được tạo.<br />Bạn sẽ được chuyển đến trang quản lý trong giây lát...</p>
+            <p>Trung tâm <strong>{success.tenantName}</strong> đã được xác thực và khởi tạo.<br />Bạn sẽ được chuyển đến trang quản lý trong giây lát...</p>
             <div className="success-url">
               🔗 Đường dẫn đăng nhập của bạn:<br />
               <strong>/{success.tenantSlug}/login</strong>
             </div>
             <button
               className="btn btn-primary"
-              style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
+              style={{ width: '100%', justifyContent: 'center', marginTop: 12, padding: '11px' }}
               onClick={() => navigate(`/${success.tenantSlug}/admin/dashboard`, { replace: true })}
             >
               Vào trang quản lý ngay <ArrowRight size={15} />
             </button>
           </div>
+        ) : step === 'otp' ? (
+          /* STEP 2: OTP VERIFICATION */
+          <div>
+            <h2 className="register-title">Xác thực mã OTP</h2>
+            <p className="register-subtitle">
+              Chúng tôi đã gửi mã xác thực gồm 6 chữ số đến email của bạn
+            </p>
+
+            <div className="otp-info-box">
+              <Mail size={18} style={{ flexShrink: 0 }} />
+              <div>
+                Gửi tới: <strong>{form.email}</strong>
+              </div>
+            </div>
+
+            <form onSubmit={handleVerifyOtp} noValidate>
+              <div className="otp-container">
+                {otp.map((digit, idx) => (
+                  <input
+                    key={idx}
+                    ref={el => { otpInputsRef.current[idx] = el; }}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={digit}
+                    onChange={e => handleOtpChange(idx, e.target.value)}
+                    onKeyDown={e => handleOtpKeyDown(idx, e)}
+                    className="otp-digit-input"
+                    autoComplete="one-time-code"
+                  />
+                ))}
+              </div>
+
+              <div className="otp-timer">
+                {countdown > 0 ? (
+                  <>Mã có hiệu lực trong: <strong>{formatTime(countdown)}</strong></>
+                ) : (
+                  <span style={{ color: '#ef4444' }}>Mã OTP đã hết hạn! Vui lòng gửi lại.</span>
+                )}
+              </div>
+
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={verifying || otp.join('').length !== 6 || countdown === 0}
+                style={{ width: '100%', justifyContent: 'center', padding: '12px', fontSize: 14 }}
+              >
+                {verifying ? (
+                  <><Loader2 size={16} style={{ animation: 'spin 1s linear infinite', marginRight: 6 }} />Đang xác thực...</>
+                ) : (
+                  <>Xác nhận & Khởi tạo trung tâm <ArrowRight size={15} /></>
+                )}
+              </button>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
+                <button
+                  type="button"
+                  className="resend-btn"
+                  onClick={() => setStep('form')}
+                  style={{ color: '#64748b' }}
+                >
+                  <ArrowLeft size={14} /> Sửa thông tin
+                </button>
+
+                <button
+                  type="button"
+                  className="resend-btn"
+                  onClick={handleResendOtp}
+                  disabled={resendCooldown > 0 || resending}
+                >
+                  <RefreshCw size={14} className={resending ? 'animate-spin' : ''} />
+                  {resending ? 'Đang gửi...' : resendCooldown > 0 ? `Gửi lại sau ${resendCooldown}s` : 'Gửi lại OTP'}
+                </button>
+              </div>
+            </form>
+          </div>
         ) : (
+          /* STEP 1: FORM INPUT */
           <>
             <h2 className="register-title">Đăng ký trung tâm mới</h2>
             <p className="register-subtitle">Tạo tài khoản để quản lý trung tâm tiếng Anh của bạn</p>
 
-            <form onSubmit={handleSubmit} noValidate>
+            <form onSubmit={handleSendOtp} noValidate>
               {/* Tên trung tâm */}
               <div className="form-group">
                 <label className="form-label">
@@ -364,15 +632,15 @@ export default function RegisterPage() {
                 style={{ width: '100%', justifyContent: 'center', padding: '11px', fontSize: 14, marginTop: 4 }}
               >
                 {loading
-                  ? <><Loader2 size={15} style={{ animation: 'spin 1s linear infinite', marginRight: 6 }} />Đang tạo tài khoản...</>
-                  : <>Đăng ký ngay <ArrowRight size={15} /></>
+                  ? <><Loader2 size={15} style={{ animation: 'spin 1s linear infinite', marginRight: 6 }} />Đang gửi mã OTP...</>
+                  : <>Tiếp tục: Nhận mã OTP <ArrowRight size={15} /></>
                 }
               </button>
             </form>
 
             <div className="register-footer">
               Đã có tài khoản?{' '}
-              <Link to="/">Đăng nhập</Link>
+              <Link to="/portal/login">Đăng nhập</Link>
             </div>
           </>
         )}

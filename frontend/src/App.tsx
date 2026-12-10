@@ -14,7 +14,6 @@ import Dashboard from './pages/dashboard/Dashboard';
 import RoleDashboard from './pages/portal/RoleDashboard';
 import UsersPage from './pages/users/UsersPage';
 import { TeachersPage, StaffPage, StudentsPage } from './pages/users/RolePages';
-import AdaptiveTestPage from './pages/dev/AdaptiveTestPage';
 import TeacherDetailPage from './pages/users/TeacherDetailPage';
 import StaffDetailPage from './pages/users/StaffDetailPage';
 import StudentDetailPage from './pages/users/StudentDetailPage';
@@ -39,8 +38,8 @@ import StudentAttendancePage from './pages/student/StudentAttendancePage';
 import StudentFeesPage from './pages/student/StudentFeesPage';
 import PlaceholderPage from './pages/student/PlaceholderPage';
 import NotificationsPage from './pages/student/NotificationsPage';
-import { DEFAULT_TENANT_SLUG } from './api';
 import HomeworkPreviewPage from './pages/student/HomeworkPreviewPage';
+import PaymentResultPage from './pages/student/PaymentResultPage';
 import HomeworkFormPage from './pages/homework/HomeworkFormPage';
 import ActivityLogPage from './pages/admin/ActivityLogPage';
 import BranchesPage from './pages/branches/BranchesPage';
@@ -86,7 +85,6 @@ function TenantApp() {
 
   return (
     <Routes>
-      <Route path="dev/adaptive-test" element={<AdaptiveTestPage />} />
       <Route path="login" element={<TenantLogin />} />
       <Route path="student/mock-exams/:id/take" element={
         <ProtectedRoute>
@@ -220,6 +218,7 @@ function TenantApp() {
         <Route path="student/mock-exams" element={<RoleRoute allow={['student']}><MockExamsPage /></RoleRoute>} />
         <Route path="student/homework" element={<RoleRoute allow={['student']}><HomeworkAssignmentsPage /></RoleRoute>} />
         <Route path="student/homework/:id/preview" element={<RoleRoute allow={['student']}><HomeworkPreviewPage /></RoleRoute>} />
+        <Route path="student/payment/result" element={<RoleRoute allow={['student']}><PaymentResultPage /></RoleRoute>} />
         
         <Route path="student/my-results" element={<Navigate to="../dashboard" replace />} />
         <Route path="student/materials" element={<Navigate to="../dashboard" replace />} />
@@ -260,7 +259,7 @@ function AppRoutes() {
       <Route path="/" element={<LandingPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/portal/login" element={<PortalLogin />} />
-      <Route path="/portal/select" element={<Navigate to={`/${DEFAULT_TENANT_SLUG}/login`} replace />} />
+      <Route path="/portal/select" element={<Navigate to="/portal/login" replace />} />
       <Route path="/:tenantSlug/*" element={<TenantApp />} />
       <Route path="*" element={
         isAuthenticated && tenantSlug

@@ -4,6 +4,7 @@ const activityLogService = require('./activityLog.service');
 const aiGradingService = require('./aiGrading.service');
 const notificationService = require('./notification.service');
 const { calculateWritingScore, calculateSpeakingScore, calculateVstepOverall } = require('./examScoring');
+const { assertBelongsToTenant, assertSingleBelongsToTenant } = require('../utils/tenantGuard');
 
 function toInt(value, fallback) {
   const n = parseInt(value, 10);
@@ -283,14 +284,44 @@ class ExamService {
   }
 
   async _replaceOptions(client, questionId, options = []) {
-    await client.query('DELETE FROM exam_question_options WHERE question_id=$1', [questionId]);
+    const existingRes = await client.query(
+      'SELECT id, option_label FROM exam_question_options WHERE question_id=$1',
+      [questionId]
+    );
+    const existingByLabel = new Map(existingRes.rows.map((r) => [r.option_label, r.id]));
+    const keptLabels = new Set();
+
     for (const opt of options) {
       const label = opt.optionLabel || opt.option_label;
       if (!label) continue;
-      const text = opt.optionText ?? opt.option_text ?? String(label);
+      keptLabels.add(label);
+      const text = (opt.optionText ?? opt.option_text ?? String(label)) || String(label);
+      const isCorrect = !!opt.isCorrect;
+
+      if (existingByLabel.has(label)) {
+        await client.query(
+          'UPDATE exam_question_options SET option_text=$1, is_correct=$2 WHERE id=$3',
+          [text, isCorrect, existingByLabel.get(label)]
+        );
+      } else {
+        await client.query(
+          'INSERT INTO exam_question_options (question_id, option_label, option_text, is_correct) VALUES ($1,$2,$3,$4)',
+          [questionId, label, text, isCorrect]
+        );
+      }
+    }
+
+    const removedIds = existingRes.rows
+      .filter((r) => !keptLabels.has(r.option_label))
+      .map((r) => r.id);
+    if (removedIds.length) {
       await client.query(
-        'INSERT INTO exam_question_options (question_id, option_label, option_text, is_correct) VALUES ($1,$2,$3,$4)',
-        [questionId, label, text || String(label), !!opt.isCorrect]
+        `DELETE FROM exam_question_options
+         WHERE id = ANY($1::int[])
+           AND NOT EXISTS (
+             SELECT 1 FROM student_exam_answers sea WHERE sea.question_option_id = exam_question_options.id
+           )`,
+        [removedIds]
       );
     }
   }
@@ -651,10 +682,15 @@ class ExamService {
        GROUP BY esq.id, q.id, g.id
        ORDER BY esq.order_number`, [m.rows[0].exam_set_id, tenantId]
     );
-    const normalizedQuestions = questions.rows.map(q => ({
-      ...q,
-      options: includeCorrect ? q.options.map(o => o) : q.options.map(({ isCorrect, is_correct, ...rest }) => rest),
-    }));
+    const normalizedQuestions = questions.rows.map(q => {
+      const { explanation, metadata, ...safeQ } = q;
+      return {
+        ...safeQ,
+        explanation: includeCorrect ? explanation : null,
+        metadata: includeCorrect ? metadata : {},
+        options: includeCorrect ? q.options.map(o => o) : q.options.map(({ isCorrect, is_correct, ...rest }) => rest),
+      };
+    });
 
     return { ...m.rows[0], students, questions: normalizedQuestions };
   }
@@ -663,6 +699,17 @@ class ExamService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // C4 FIX: Kiểm tra examSetId, classId, studentIds thuộc tenant
+      if (data.examSetId) {
+        await assertSingleBelongsToTenant(client, 'exam_sets', data.examSetId, tenantId);
+      }
+      if (data.classId) {
+        await assertSingleBelongsToTenant(client, 'classes', data.classId, tenantId);
+      }
+      if (Array.isArray(data.studentIds) && data.studentIds.length > 0) {
+        await assertBelongsToTenant(client, 'users', data.studentIds, tenantId);
+      }
+
       let durationMinutes = data.durationMinutes;
       if ((!durationMinutes || Number(durationMinutes) <= 0) && data.examSetId) {
         const es = await client.query('SELECT duration_minutes FROM exam_sets WHERE id=$1 AND tenant_id=$2', [data.examSetId, tenantId]);
@@ -685,6 +732,17 @@ class ExamService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // C4 FIX: Kiểm tra examSetId, classId, studentIds thuộc tenant
+      if (data.examSetId) {
+        await assertSingleBelongsToTenant(client, 'exam_sets', data.examSetId, tenantId);
+      }
+      if (data.classId) {
+        await assertSingleBelongsToTenant(client, 'classes', data.classId, tenantId);
+      }
+      if (Array.isArray(data.studentIds) && data.studentIds.length > 0) {
+        await assertBelongsToTenant(client, 'users', data.studentIds, tenantId);
+      }
+
       let durationMinutes = data.durationMinutes;
       if ((!durationMinutes || Number(durationMinutes) <= 0) && data.examSetId) {
         const es = await client.query('SELECT duration_minutes FROM exam_sets WHERE id=$1 AND tenant_id=$2', [data.examSetId, tenantId]);
@@ -784,27 +842,30 @@ class ExamService {
     for (const studentId of ids) await client.query(`INSERT INTO mock_exam_students (tenant_id,mock_exam_id,student_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [tenantId, mockExamId, studentId]);
   }
 
-  async _getMockExamStudentForAttempt(client, tenantId, mockExamStudentId) {
+  async _getMockExamStudentForAttempt(client, tenantId, mockExamStudentId, forSubmit = false) {
     const ms = await client.query(
       `SELECT ms.*, m.status AS exam_status, m.start_time, m.end_time, m.duration_minutes, m.attempt_limit, m.exam_set_id, e.format_code, e.duration_minutes AS exam_set_duration_minutes
        FROM mock_exam_students ms
        JOIN mock_exams m ON m.id=ms.mock_exam_id
        JOIN exam_sets e ON e.id=m.exam_set_id
-       WHERE ms.id=$1 AND ms.tenant_id=$2`,
+       WHERE ms.id=$1 AND ms.tenant_id=$2 FOR UPDATE OF ms`,
       [mockExamStudentId, tenantId]
     );
     if (!ms.rows.length) return null;
     const row = ms.rows[0];
     const now = new Date();
-    if (row.exam_status !== 'active') throw Object.assign(new Error('Kỳ thi chưa mở hoặc đã đóng'), { status: 400 });
+    // forSubmit=true: bỏ qua kiểm tra exam_status và end_time để nộp bài quá hạn vẫn được
+    if (!forSubmit) {
+      if (row.exam_status !== 'active') throw Object.assign(new Error('Kỳ thi chưa mở hoặc đã đóng'), { status: 400 });
+      if (row.end_time && now > new Date(row.end_time)) throw Object.assign(new Error('Đã hết thời gian làm bài'), { status: 400 });
+    }
     if (row.start_time && now < new Date(row.start_time)) throw Object.assign(new Error('Chưa đến thời gian làm bài'), { status: 400 });
-    if (row.end_time && now > new Date(row.end_time)) throw Object.assign(new Error('Đã hết thời gian làm bài'), { status: 400 });
-    if (row.status === 'graded') throw Object.assign(new Error('Bài thi đã được chấm, không thể làm lại'), { status: 400 });
+    if (!forSubmit && row.status === 'graded') throw Object.assign(new Error('Bài thi đã được chấm, không thể làm lại'), { status: 400 });
     return row;
   }
 
-  async _ensureInProgressAttempt(client, tenantId, mockExamStudentId) {
-    const row = await this._getMockExamStudentForAttempt(client, tenantId, mockExamStudentId);
+  async _ensureInProgressAttempt(client, tenantId, mockExamStudentId, forSubmit = false) {
+    const row = await this._getMockExamStudentForAttempt(client, tenantId, mockExamStudentId, forSubmit);
     if (!row) return null;
     const existing = await client.query(
       `SELECT * FROM student_exam_attempts
@@ -855,15 +916,19 @@ class ExamService {
    * Kiểm tra xem thời gian làm bài đã hết chưa.
    * Tiêu chí: started_at + duration_minutes <= NOW() hoặc end_time của kỳ thi đã qua.
    */
-  _checkAttemptDeadline(row, attempt) {
+  _isPastAttemptDeadline(row, attempt) {
     const now = Date.now();
     const durationMinutes = Number(row.duration_minutes || row.exam_set_duration_minutes || 120);
     const durationMs = durationMinutes * 60 * 1000;
     const startedAt = new Date(attempt.started_at).getTime();
     const endTime = row.end_time ? new Date(row.end_time).getTime() : Infinity;
     const deadline = Math.min(startedAt + durationMs, endTime);
-    if (now > deadline + 10000) { // 10 giây grace period cho network latency
-      throw Object.assign(new Error('Đã hết thời gian làm bài, không thể lưu đáp án'), { status: 400 });
+    return now > deadline + 15000; // 15 giây grace period
+  }
+
+  _checkAttemptDeadline(row, attempt) {
+    if (this._isPastAttemptDeadline(row, attempt)) {
+      throw Object.assign(new Error('Đã hết thời gian làm bài, không thể lưu đáp án mới'), { status: 400 });
     }
   }
 
@@ -931,17 +996,21 @@ class ExamService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const ensured = await this._ensureInProgressAttempt(client, tenantId, mockExamStudentId);
+      // H7 FIX: forSubmit=true để bỏ qua guard exam_status/end_time khi nộp bài quá hạn
+      const ensured = await this._ensureInProgressAttempt(client, tenantId, mockExamStudentId, true);
       if (!ensured) { await client.query('ROLLBACK'); return null; }
       const row = ensured.row;
       const attemptId = ensured.attempt.id;
       const attemptNo = ensured.attempt.attempt_no;
       if (ensured.attempt.status !== 'in_progress') throw Object.assign(new Error('Lần làm bài này không còn ở trạng thái đang làm'), { status: 400 });
-      // Kiểm tra thời gian làm bài chưa hết khi nộp bài
-      this._checkAttemptDeadline(row, ensured.attempt);
 
-      for (const ans of answers || []) {
-        await this._saveAnswerOnAttempt(client, tenantId, mockExamStudentId, attemptId, ans);
+      // H7 FIX: Khi nộp bài (submit), nếu đã quá hạn thời gian thì vẫn tiếp tục hoàn tất bài nộp (auto-submit),
+      // không throw lỗi 400 làm attempt bị treo ở trạng thái in_progress vĩnh viễn
+      const isPastDeadline = this._isPastAttemptDeadline(row, ensured.attempt);
+      if (!isPastDeadline) {
+        for (const ans of answers || []) {
+          await this._saveAnswerOnAttempt(client, tenantId, mockExamStudentId, attemptId, ans);
+        }
       }
 
       const fmt = getFormat(row.format_code || 'TOEIC_LR');
@@ -1307,6 +1376,35 @@ class ExamService {
     }
   }
 
+  async autoSubmitExpiredAttempts(tenantId) {
+    try {
+      const expiredAttempts = await pool.query(
+        `SELECT sea.id, sea.mock_exam_student_id, sea.started_at,
+                m.duration_minutes, es.duration_minutes as exam_set_duration_minutes, m.end_time
+         FROM student_exam_attempts sea
+         JOIN mock_exam_students ms ON ms.id = sea.mock_exam_student_id
+         JOIN mock_exams m ON m.id = ms.mock_exam_id
+         JOIN exam_sets es ON es.id = m.exam_set_id
+         WHERE sea.status = 'in_progress'
+           AND sea.tenant_id = $1
+           AND (
+             sea.started_at + (COALESCE(m.duration_minutes, es.duration_minutes, 120) * INTERVAL '1 minute') < NOW() - INTERVAL '1 minute'
+             OR (m.end_time IS NOT NULL AND m.end_time < NOW() - INTERVAL '1 minute')
+           )
+         LIMIT 20`,
+        [tenantId]
+      );
+      for (const row of expiredAttempts.rows) {
+        try {
+          await this.submitAnswers(tenantId, row.mock_exam_student_id, []);
+        } catch (e) {
+          console.error(`[AutoSubmit] Failed to auto-submit attempt ${row.id}:`, e.message);
+        }
+      }
+    } catch (err) {
+      console.error('[AutoSubmit] Error checking expired attempts:', err.message);
+    }
+  }
 }
 
 module.exports = new ExamService();
