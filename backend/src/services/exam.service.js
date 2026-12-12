@@ -529,6 +529,7 @@ class ExamService {
            my_ms.grading_status AS my_grading_status, my_ms.published_at AS my_published_at,
            CASE WHEN (my_ms.published_at IS NOT NULL OR my_ms.grading_status='not_required') AND m.show_result=TRUE THEN my_ms.objective_score ELSE NULL END AS my_objective_score,
            CASE WHEN (my_ms.published_at IS NOT NULL OR my_ms.grading_status='not_required') AND m.show_result=TRUE THEN my_ms.total_score ELSE NULL END AS my_total_score,
+           CASE WHEN (my_ms.published_at IS NOT NULL OR my_ms.grading_status='not_required') AND m.show_result=TRUE THEN my_ms.overall_score ELSE NULL END AS my_overall_score,
            CASE WHEN (my_ms.published_at IS NOT NULL OR my_ms.grading_status='not_required') AND m.show_result=TRUE THEN my_ms.feedback ELSE NULL END AS my_feedback`
       : '';
     const studentJoin = studentParamRef

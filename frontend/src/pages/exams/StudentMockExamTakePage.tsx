@@ -937,7 +937,19 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
                 {answeredCount}/{answerableQuestions.length}
               </div>
             </div>
-            {studentRow?.objective_score !== undefined && studentRow?.objective_score !== null && (
+            {isVstep && studentRow?.skill_score_breakdown && (studentRow.skill_score_breakdown.Listening || studentRow.skill_score_breakdown.Reading) ? (
+              <>
+                <div style={{ borderLeft: '1px solid #cbd5e1' }} />
+                <div>
+                  <div style={{ fontSize: 12, color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Nghe / Đọc (thang 10)</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: '#2563eb', marginTop: 4 }}>
+                    Nghe: {studentRow.skill_score_breakdown.Listening?.score10 ?? '-'}/10
+                    {' · '}
+                    Đọc: {studentRow.skill_score_breakdown.Reading?.score10 ?? '-'}/10
+                  </div>
+                </div>
+              </>
+            ) : studentRow?.objective_score !== undefined && studentRow?.objective_score !== null && (
               <>
                 <div style={{ borderLeft: '1px solid #cbd5e1' }} />
                 <div>
