@@ -139,18 +139,35 @@ class ScheduleService {
     const items = [];
     let conflictCount = 0;
 
-    for (const session of sessions) {
-      const conflicts = await this._findConflicts(tenantId, {
-        sessionDate: session.session_date,
-        startTime: session.start_time,
-        endTime: session.end_time,
-        roomId: session.room_id,
-        teacherId: session.teacher_id,
-        classId,
-      });
+    const groups = sessions.map(() => []);
+    if (sessions.length) {
+      const matches = await pool.query(
+        `SELECT x.idx, s.*, c.name AS class_name, r.name AS room_name, u.full_name AS teacher_name
+         FROM jsonb_to_recordset($1::jsonb) AS x(idx integer, session_date date,
+              start_time time, end_time time, room_id integer, teacher_id integer)
+         JOIN schedules s ON s.tenant_id=$2 AND s.session_date=x.session_date
+           AND s.status <> 'cancelled' AND s.start_time < x.end_time AND s.end_time > x.start_time
+           AND (s.class_id=$3 OR s.room_id=x.room_id OR s.teacher_id=x.teacher_id)
+         JOIN classes c ON c.id=s.class_id
+         LEFT JOIN rooms r ON r.id=s.room_id
+         LEFT JOIN users u ON u.id=s.teacher_id
+         ORDER BY x.idx,s.start_time,s.id`,
+        [JSON.stringify(sessions.map((item,idx) => ({ ...item, idx }))), tenantId, classId]
+      );
+      for (const { idx, ...row } of matches.rows) {
+        const session = sessions[idx];
+        const types = [];
+        if (Number(row.class_id) === Number(classId)) types.push('class');
+        if (session.room_id && Number(row.room_id) === Number(session.room_id)) types.push('room');
+        if (session.teacher_id && Number(row.teacher_id) === Number(session.teacher_id)) types.push('teacher');
+        groups[idx].push({ ...row, conflict_type: types.join('_') });
+      }
+    }
+    sessions.forEach((session, idx) => {
+      const conflicts = groups[idx];
       if (conflicts.length) conflictCount++;
       items.push({ ...session, conflicts, status: conflicts.length ? 'conflict' : 'ok' });
-    }
+    });
 
     return { total: items.length, conflictCount, items };
   }
@@ -174,15 +191,14 @@ class ScheduleService {
     try {
       await client.query('BEGIN');
 
-      const created = [];
-      for (const session of sessions) {
-        const result = await client.query(
-          `INSERT INTO schedules (tenant_id, class_id, room_id, teacher_id, session_date, start_time, end_time, session_number)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-          [tenantId, classId, session.room_id || null, session.teacher_id || null, session.session_date, session.start_time, session.end_time, session.session_number]
-        );
-        created.push(result.rows[0]);
-      }
+      const { rows: created } = await client.query(
+        `INSERT INTO schedules (tenant_id, class_id, room_id, teacher_id, session_date, start_time, end_time, session_number)
+         SELECT $1,$2,x.room_id,x.teacher_id,x.session_date,x.start_time,x.end_time,x.session_number
+         FROM jsonb_to_recordset($3::jsonb) AS x(room_id integer, teacher_id integer, session_date date,
+           start_time time, end_time time, session_number integer)
+         ORDER BY x.session_number RETURNING *`, [tenantId, classId, JSON.stringify(sessions)]
+      );
+      created.sort((a,b) => a.session_number - b.session_number);
 
       // Update class status to active if upcoming
       await client.query(

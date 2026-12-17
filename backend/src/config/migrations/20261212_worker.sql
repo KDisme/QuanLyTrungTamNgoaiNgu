@@ -1,0 +1,1 @@
+ALTER TABLE exam_grading_runs ADD COLUMN IF NOT EXISTS worker_attempts INTEGER NOT NULL DEFAULT 0;

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const pool = require('../config/database');
 
+const writingOnly = () => process.env.AI_WRITING_ONLY === 'true';
 const PROMPT_VERSION = 'vstep-4criteria-2026-09-16-v2';
 const GEMINI_BASE_URL = (process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
 const GRADING_MODEL = process.env.GEMINI_GRADING_MODEL || 'gemini-3.8-flash';
@@ -83,8 +84,6 @@ function geminiError(responseStatus, body) {
   } else if (responseStatus >= 500) {
     message = 'Dịch vụ Gemini đang tạm thời không ổn định. Vui lòng thử lại sau.';
     code = 'AI_PROVIDER_UNAVAILABLE';
-  } else if (providerMessage) {
-    message = `Gemini không thể chấm bài: ${providerMessage}`;
   }
 
   return Object.assign(new Error(message), { code, status: 502, providerStatus: responseStatus });
@@ -104,11 +103,7 @@ async function geminiFetch(endpoint, init) {
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      console.error('--- GEMINI RAW ERROR ---');
-      console.error('URL:', `${GEMINI_BASE_URL}${endpoint}`);
-      console.error('Status:', response.status);
-      console.error('Body:', JSON.stringify(body, null, 2));
-      console.error('------------------------');
+      console.warn('Gemini request failed', response.status);
       throw geminiError(response.status, body);
     }
     return body;
@@ -205,7 +200,8 @@ function responseSchema() {
 
 function calculateRubricScore(skill, criteria) {
   const rubric = RUBRIC[skill];
-  const byCode = new Map((criteria || []).map((item) => [item.code, item]));
+  const valid = require('./gradingValidation').normalizeCriteria(criteria, rubric.criteria, true);
+  const byCode = new Map(valid.map(item => [item.code, item]));
   const normalized = rubric.criteria.map((criterion) => {
     const aiCriterion = byCode.get(criterion.code) || {};
     const raw = Math.max(0, Math.min(10, Number(aiCriterion.score || 0)));
@@ -305,6 +301,9 @@ async function requestSingleGrade(item) {
   } catch (err) {
     if (err.code) throw err;
     throw Object.assign(new Error('Gemini trả về JSON không hợp lệ. Vui lòng thử chấm lại.'), { code: 'AI_INVALID_RESPONSE', status: 502 });
+  }
+  if (!answer || !Array.isArray(answer.criteria) || typeof answer.feedback !== 'string') {
+    throw Object.assign(new Error('Phản hồi AI không đúng cấu trúc'), { status: 502, code: 'AI_INVALID_RESPONSE' });
   }
   answer.questionId = item.questionId;
   answer.skill = item.skill;
@@ -407,10 +406,12 @@ async function reserveQuota(tenantId, count) {
 class AiGradingService {
   constructor() {
     this.processingChain = Promise.resolve();
+    this.pending = new Map();
   }
 
   getConfig() {
     return {
+      writingOnly: writingOnly(),
       enabled: !!String(process.env.GEMINI_API_KEY || '').trim(),
       provider: 'gemini',
       gradingModel: GRADING_MODEL,
@@ -435,10 +436,11 @@ class AiGradingService {
     );
   }
 
-  async createRun(tenantId, mockExamStudentId, requestedBy = null, triggerType = 'automatic') {
-    const client = await pool.connect();
+  async createRun(tenantId, mockExamStudentId, requestedBy = null, triggerType = 'automatic', transaction = null) {
+    if (!this.getConfig().enabled) throw Object.assign(new Error('Chưa cấu hình chấm AI'), { status: 503 });
+    const client = transaction || await pool.connect();
     try {
-      await client.query('BEGIN');
+      if (!transaction) await client.query('BEGIN');
       const attempt = await client.query(
         `SELECT sea.id, sea.status, es.format_code
          FROM student_exam_attempts sea
@@ -471,28 +473,58 @@ class AiGradingService {
       );
       await client.query(`UPDATE student_exam_attempts SET grading_status='pending_ai', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [attemptId, tenantId]);
       await client.query(`UPDATE mock_exam_students SET grading_status='pending_ai', published_at=NULL, published_by=NULL, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [mockExamStudentId, tenantId]);
-      await client.query('COMMIT');
+      if (!transaction) await client.query('COMMIT');
       return inserted.rows[0];
     } catch (err) {
-      await client.query('ROLLBACK');
+      if (!transaction) await client.query('ROLLBACK');
       throw err;
     } finally {
-      client.release();
+      if (!transaction) client.release();
     }
   }
 
+  schedule(tenantId, runId) {
+    const key = String(runId);
+    if (this.pending.has(key)) return this.pending.get(key);
+    const task = this.processingChain.then(() => this.processRun(tenantId, runId))
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, task);
+    this.processingChain = task.catch(() => null);
+    return task;
+  }
+
   async processRun(tenantId, runId) {
-    const claimed = await pool.query(
-      `UPDATE exam_grading_runs SET status='processing', started_at=NOW(), error_message=NULL, updated_at=NOW()
-       WHERE id=$1 AND tenant_id=$2 AND status IN ('queued','failed') RETURNING *`,
+    // Session lock is released by PostgreSQL on disconnect, including a worker crash.
+    const owner = await pool.connect();
+    const args = ['exam-grading:' + runId];
+    let held = false;
+    try {
+      const lock = await owner.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', args);
+      held = lock.rows[0].held;
+      if (held) return await this.processOwned(tenantId, runId, owner);
+    } finally {
+      let discard = false;
+      if (held) {
+        try { await owner.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', args); }
+        catch { discard = true; }
+      }
+      owner.release(discard);
+    }
+  }
+
+  async processOwned(tenantId, runId, owner) {
+    const claimed = await owner.query(
+      `UPDATE exam_grading_runs SET status='processing', started_at=NOW(), worker_attempts=worker_attempts+1, error_message=NULL, updated_at=NOW()
+       WHERE id=$1 AND tenant_id=$2 AND status IN ('queued','processing') RETURNING *`,
       [runId, tenantId]
     );
     if (!claimed.rows.length) return this.getRun(tenantId, runId);
     const run = claimed.rows[0];
     try {
-      await pool.query(`UPDATE student_exam_attempts SET grading_status='ai_processing', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.attempt_id, tenantId]);
-      await pool.query(`UPDATE mock_exam_students SET grading_status='ai_processing', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.mock_exam_student_id, tenantId]);
-      const result = await pool.query(
+      if (run.worker_attempts > 3) throw new Error('Quá số lần phục hồi tác vụ. Vui lòng chấm thủ công.');
+      await owner.query(`UPDATE student_exam_attempts SET grading_status='ai_processing', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.attempt_id, tenantId]);
+      await owner.query(`UPDATE mock_exam_students SET grading_status='ai_processing', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.mock_exam_student_id, tenantId]);
+      const result = await owner.query(
         `SELECT a.id AS answer_id, a.question_id, a.answer_text, a.recording_url, a.duration_seconds, a.word_count,
           q.skill, q.part, q.question_text, q.min_words, g.content AS group_content
          FROM student_exam_answers a
@@ -506,7 +538,8 @@ class AiGradingService {
 
       const prepared = [];
       for (const row of result.rows) {
-        let responseText = String(row.answer_text || '').trim();
+        if (writingOnly() && row.skill !== 'Writing') continue;
+        const responseText = String(row.answer_text || '').trim();
         prepared.push({
           answerId: Number(row.answer_id),
           questionId: Number(row.question_id),
@@ -521,10 +554,14 @@ class AiGradingService {
         });
       }
 
-      await reserveQuota(tenantId, prepared.length);
+      const billable = prepared.filter(item => item.responseText || item.recordingUrl);
+      if (billable.length) {
+        apiKey();
+        await reserveQuota(tenantId, billable.length);
+      }
       const { parsed, raw } = await requestGrades(prepared);
       const aiByQuestion = new Map((parsed.answers || []).map((answer) => [Number(answer.questionId), answer]));
-      const client = await pool.connect();
+      const client = owner;
       try {
         await client.query('BEGIN');
         const normalizedAnswers = [];
@@ -560,43 +597,37 @@ class AiGradingService {
       } catch (err) {
         await client.query('ROLLBACK');
         throw err;
-      } finally {
-        client.release();
       }
       return this.getRun(tenantId, run.id);
     } catch (err) {
-      await pool.query(
+      await owner.query('BEGIN');
+      try {
+      await owner.query(
         `UPDATE exam_grading_runs SET status='failed', error_message=$1, completed_at=NOW(), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`,
         [String(err.message || 'AI grading failed').slice(0, 2000), run.id, tenantId]
       );
-      await pool.query(`UPDATE student_exam_attempts SET grading_status='ai_failed', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.attempt_id, tenantId]);
-      await pool.query(`UPDATE mock_exam_students SET grading_status='ai_failed', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.mock_exam_student_id, tenantId]);
+      await owner.query(`UPDATE student_exam_attempts SET grading_status='ai_failed', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.attempt_id, tenantId]);
+      await owner.query(`UPDATE mock_exam_students SET grading_status='ai_failed', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, [run.mock_exam_student_id, tenantId]);
+      await owner.query('COMMIT');
+      } catch (failure) {
+        await owner.query('ROLLBACK');
+        throw failure;
+      }
       throw err;
     }
   }
 
   async queueAndProcess(tenantId, mockExamStudentId, requestedBy = null, triggerType = 'automatic') {
     const run = await this.createRun(tenantId, mockExamStudentId, requestedBy, triggerType);
-    const task = this.processingChain.then(() => this.processRun(tenantId, run.id));
-    this.processingChain = task.catch(() => null);
-    return task;
+    return this.schedule(tenantId, run.id);
   }
 
   async resumeQueuedRuns() {
-    const queued = await pool.query(
-      `UPDATE exam_grading_runs SET status='queued', updated_at=NOW()
-       WHERE status='processing' AND updated_at < NOW() - INTERVAL '10 minutes'
-       RETURNING tenant_id, id`
-    );
     const waiting = await pool.query(
-      `SELECT tenant_id, id FROM exam_grading_runs WHERE status='queued' ORDER BY created_at ASC`
+      "SELECT tenant_id, id FROM exam_grading_runs WHERE status IN ('queued','processing') ORDER BY created_at, id"
     );
-    const unique = new Map([...queued.rows, ...waiting.rows].map((row) => [String(row.id), row]));
-    for (const row of unique.values()) {
-      const task = this.processingChain.then(() => this.processRun(row.tenant_id, row.id));
-      this.processingChain = task.catch(() => null);
-    }
-    return unique.size;
+    for (const row of waiting.rows) this.schedule(row.tenant_id, row.id);
+    return waiting.rows.length;
   }
 
   async getRun(tenantId, runId) {

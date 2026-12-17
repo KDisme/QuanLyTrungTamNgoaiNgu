@@ -43,7 +43,6 @@ class RegistrationService {
     let slug = base;
     let suffix = 2;
 
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       const existing = await pool.query('SELECT 1 FROM tenants WHERE slug = $1', [slug]);
       if (!existing.rows.length) return slug;

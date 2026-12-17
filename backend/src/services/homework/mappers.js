@@ -26,7 +26,6 @@ function camelQuestion(row) {
 function camelQuestionForStudent(row, canRevealAnswers = false) {
   if (!row) return row;
   // Các trường nhạy cảm KHÔNG được gửi cho học viên khi đang làm bài
-  // eslint-disable-next-line no-unused-vars
   const { correct_answer, metadata, ...safeRow } = row;
   return {
     ...safeRow,
@@ -135,4 +134,4 @@ module.exports = {
   camelAssignment,
   camelStudent,
   normalizeQuestions,
-};
+};

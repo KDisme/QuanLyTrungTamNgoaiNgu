@@ -1,4 +1,10 @@
 require('dotenv').config({ path: require('path').join(__dirname, '.env') });
+const keysDir = process.env.LOCAL_KEYS_DIR;
+const readKey = key => require('fs').readFileSync(require('path').join(keysDir, key), 'utf8').trim();
+if (keysDir) {
+  process.env.DB_PASSWORD = readKey('db');
+  process.env.JWT_SECRET = readKey('jwt');
+}
 const app = require('./src/app');
 const migrateHomework = require('./src/config/migrate');
 const aiGradingService = require('./src/services/aiGrading.service');
@@ -28,6 +34,7 @@ async function runAutoSubmitJob() {
 async function start() {
   try {
     await migrateHomework();
+    if (keysDir) await require('./src/config/demo')(pool, readKey('demo'));
     console.log('✅ Database migration completed');
     const resumedAiJobs = await aiGradingService.resumeQueuedRuns();
     if (resumedAiJobs) console.log(`🤖 Resumed ${resumedAiJobs} queued AI grading job(s)`);
@@ -44,6 +51,8 @@ async function start() {
   // Chạy ngay lần đầu sau 30s rồi lặp lại mỗi 2 phút
   setTimeout(() => {
     runAutoSubmitJob();
+    setInterval(() => aiGradingService.resumeQueuedRuns().catch(() =>
+      console.error('AI queue recovery unavailable')), 60000).unref();
     setInterval(runAutoSubmitJob, 2 * 60 * 1000);
   }, 30 * 1000);
   console.log('⏱  AutoSubmit job scheduled (every 2 minutes)');

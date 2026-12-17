@@ -20,6 +20,9 @@ function calculateWritingScore(items = []) {
   return fallback === null ? null : { score10: roundToHalf(fallback) };
 }
 
+// LƯU Ý (BUG-033): công thức thi thử = trung bình cộng điểm 3 Part rồi làm tròn 0,5.
+// Chưa có tài liệu chính thức xác nhận trọng số từng Part, nên đây là quy ước của hệ thống thi thử.
+// Nếu có thang chấm chính thức, đổi ở đây và ở frontend/src/pages/exams/reviewPreview.ts (test scoring.test.cjs kiểm tra hai bên khớp nhau).
 function calculateSpeakingScore(items = []) {
   const score = average(items.map((item) => Number(item.score || 0)));
   return score === null ? null : { score10: roundToHalf(score) };
@@ -27,8 +30,11 @@ function calculateSpeakingScore(items = []) {
 
 function calculateVstepOverall(skillScores = {}) {
   const required = ['Listening', 'Reading', 'Writing', 'Speaking'];
-  const values = required.map((skill) => Number(skillScores[skill]?.score10));
-  if (values.some(Number.isNaN)) return null;
+  const values = required.map(skill => {
+    const raw = skillScores?.[skill]?.score10;
+    return typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
+  });
+  if (values.some(n => !Number.isFinite(n) || n < 0 || n > 10)) return null;
   return roundToHalf(values.reduce((sum, value) => sum + value, 0) / values.length);
 }
 

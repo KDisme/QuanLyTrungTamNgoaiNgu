@@ -58,13 +58,19 @@ class DashboardService {
          JOIN homework_assignments ha ON ha.id = has.assignment_id
          WHERE ha.tenant_id=$1 AND hs.status='submitted'`,
         [tenantId]
-      ).catch(() => ({ rows: [{ count: 0 }] })),
+      ) .catch(err => {
+        console.warn('Pending grading count unavailable', err.code || 'QUERY_FAILED');
+        return { rows: [{ count: null }] };
+      }),
       pool.query(
         `SELECT COUNT(*) FROM mock_exam_students mes
          JOIN mock_exams me ON me.id = mes.mock_exam_id
          WHERE me.tenant_id=$1 AND mes.status='submitted'`,
         [tenantId]
-      ).catch(() => ({ rows: [{ count: 0 }] })),
+      ) .catch(err => {
+        console.warn('Pending grading count unavailable', err.code || 'QUERY_FAILED');
+        return { rows: [{ count: null }] };
+      }),
       pool.query(
         `SELECT s.session_date,
                 COUNT(*) FILTER (WHERE a.status = 'present') as present_count,
@@ -113,8 +119,8 @@ class DashboardService {
       activeClasses: parseInt(classes.rows[0].count, 10),
       teachers: parseInt(teachers.rows[0].count, 10),
       todaySessions: parseInt(todaySessions.rows[0].count, 10),
-      pendingHomeworkGrading: parseInt(pendingHomework.rows[0]?.count || 0, 10),
-      pendingMockExamGrading: parseInt(pendingMockExams.rows[0]?.count || 0, 10),
+      pendingHomeworkGrading: pendingHomework.rows[0]?.count == null ? null : Number(pendingHomework.rows[0].count),
+      pendingMockExamGrading: pendingMockExams.rows[0]?.count == null ? null : Number(pendingMockExams.rows[0].count),
       weeklyAttendance: weeklyAttendance.rows.map((row) => ({
         date: row.session_date,
         rate: Number(row.total_count) > 0 ? Math.round((Number(row.present_count) / Number(row.total_count)) * 100) : 0,
@@ -168,14 +174,20 @@ class DashboardService {
          JOIN homework_assignments ha ON ha.id = has.assignment_id
          WHERE ha.tenant_id=$1 AND hs.status='submitted' AND ha.created_by=$2`,
         [tenantId, teacherId]
-      ).catch(() => ({ rows: [{ count: 0 }] })),
+      ) .catch(err => {
+        console.warn('Pending grading count unavailable', err.code || 'QUERY_FAILED');
+        return { rows: [{ count: null }] };
+      }),
       pool.query(
         `SELECT COUNT(*) FROM mock_exam_students mes
          JOIN mock_exams me ON me.id = mes.mock_exam_id
          JOIN class_teachers ct ON ct.class_id = me.class_id AND ct.tenant_id = me.tenant_id
          WHERE me.tenant_id=$1 AND mes.status='submitted' AND ct.teacher_id=$2`,
         [tenantId, teacherId]
-      ).catch(() => ({ rows: [{ count: 0 }] })),
+      ) .catch(err => {
+        console.warn('Pending grading count unavailable', err.code || 'QUERY_FAILED');
+        return { rows: [{ count: null }] };
+      }),
       pool.query(
         `SELECT s.session_date, s.start_time, s.end_time, c.name AS class_name, r.name AS room_name
          FROM schedules s
@@ -225,8 +237,8 @@ class DashboardService {
       activeClasses: parseInt(myClasses.rows[0].count, 10),
       todaySessions: parseInt(todaySessions.rows[0].count, 10),
       students: parseInt(myStudents.rows[0].count, 10),
-      pendingHomeworkGrading: parseInt(pendingHomework.rows[0]?.count || 0, 10),
-      pendingMockExamGrading: parseInt(pendingMockExams.rows[0]?.count || 0, 10),
+      pendingHomeworkGrading: pendingHomework.rows[0]?.count == null ? null : Number(pendingHomework.rows[0].count),
+      pendingMockExamGrading: pendingMockExams.rows[0]?.count == null ? null : Number(pendingMockExams.rows[0].count),
       weekSchedule: weekSchedule.rows.map((row) => ({
         date: row.session_date,
         startTime: row.start_time,
@@ -330,7 +342,7 @@ class DashboardService {
       role: 'student',
       activeClasses: parseInt(myClasses.rows[0].count, 10),
       todaySessions: parseInt(todaySessions.rows[0].count, 10),
-      pendingHomeworkCount: parseInt(pendingHomework.rows[0]?.count || 0, 10),
+      pendingHomeworkCount: pendingHomework.rows[0]?.count == null ? null : Number(pendingHomework.rows[0].count),
       upcomingMockExamCount: parseInt(upcomingMockExams.rows[0]?.count || 0, 10),
       attendanceRate: totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : null,
       attendancePresent: presentCount,

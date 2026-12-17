@@ -4,18 +4,18 @@
 // Mỗi lần chạy lại benchmark phải chạy lại file này (attempt_limit = 1 nên mỗi kỳ thi chỉ làm được 1 lần).
 //
 // Cách dùng (PowerShell):
-//   $env:ADMIN_ID="admin@demo.vn"; $env:ADMIN_PASS="matkhau"; node seed-loadtest.js
+// Cấp ADMIN_ID, ADMIN_PASS và STUDENT_PASSWORD qua môi trường QA riêng.
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3001/api';
 const TENANT = process.env.TENANT || 'demo';
 const ADMIN_ID = process.env.ADMIN_ID;
 const ADMIN_PASS = process.env.ADMIN_PASS;
 const N = Number(process.env.STUDENTS || 50);
-const STUDENT_PASSWORD = process.env.STUDENT_PASSWORD || 'Load@12345';
+const STUDENT_PASSWORD = process.env.STUDENT_PASSWORD;
 const EXAM_SET_ID = process.env.EXAM_SET_ID ? Number(process.env.EXAM_SET_ID) : null;
 
-if (!ADMIN_ID || !ADMIN_PASS) {
-  console.error('Thiếu ADMIN_ID / ADMIN_PASS (tài khoản admin của tenant).');
+if (!ADMIN_ID || !ADMIN_PASS || !STUDENT_PASSWORD) {
+  console.error('Thiếu biến đăng nhập QA. Xem hướng dẫn trong README.MD.');
   process.exit(1);
 }
 
