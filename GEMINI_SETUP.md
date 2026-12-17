@@ -1,3 +1,9 @@
+# Chấm AI trong bản Docker local
+
+Không có khóa thì vẫn làm bài, duyệt thủ công và công bố. Nếu cần AI, tạo .env ở cạnh compose.yaml, cấp GEMINI_API_KEY và GEMINI_GRADING_MODEL phù hợp tài khoản. Không chép khóa vào frontend. Dùng docker compose up -d --build để nạp lại cấu hình. Model mặc định trong aiGrading.service.js chỉ là giá trị cấu hình kế thừa, chưa được xác minh với nhà cung cấp.
+
+Giữ AI_WRITING_ONLY=true để demo đúng khóa luận. Không bật gửi audio nếu chưa có đồng ý phù hợp. Kiểm tra quota, đường truyền và một bài giả trước demo. Phản hồi thiếu mã tiêu chí chuyển sang lỗi, không tự cho 0. Khi thấy ai_failed, chọn chấm thủ công hoặc thử lại một lần và theo dõi trạng thái. Mỗi tác vụ có thể gồm nhiều lần gọi. Bộ đếm nội bộ không thay thế số liệu tính phí từ nhà cung cấp.
+
 # Cấu hình chấm VSTEP bằng Gemini Free Tier
 
 ## 1. Tạo API key an toàn
@@ -13,7 +19,7 @@ Sao chép `backend/.env.example` thành `backend/.env`, giữ nguyên cấu hìn
 
 ```env
 GEMINI_API_KEY=dan_key_moi_vao_day
-GEMINI_GRADING_MODEL=gemini-3.8-flash
+GEMINI_GRADING_MODEL=
 GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 AI_GRADING_TIMEOUT_MS=120000
 ```
@@ -30,7 +36,7 @@ npm start
 ## 3. Cách hoạt động
 
 - Listening và Reading vẫn được hệ thống chấm tự động.
-- Gemini chấm Writing từ bài viết và Speaking trực tiếp từ bản ghi âm.
+- Chế độ AI_WRITING_ONLY=true chỉ gửi bài Viết. Nếu tắt, dịch vụ có thể gửi cả bản ghi âm Speaking.
 - Mỗi file Speaking gửi trực tiếp cần nhỏ hơn khoảng 14 MB.
 - AI chỉ tạo điểm nháp. Teacher/Admin duyệt, có thể sửa điểm, rồi bấm **Công bố**.
 - Mỗi lần chấm hoặc chấm lại đều được lưu lịch sử.

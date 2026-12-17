@@ -1,3 +1,15 @@
+# Chạy local và bảo toàn dữ liệu
+
+Ưu tiên hướng dẫn Docker trong README.MD. Cấu hình production bên dưới là tài liệu tham khảo riêng, không cần dùng cho bản local. Cổng nội bộ backend cố định 3001. Chỉ đổi FRONTEND_PORT phía host.
+
+## Sao lưu và phục hồi
+
+Dừng ghi mới trước khi sao lưu. Với stack local đặt tên mặc định, sao lưu cả ba volume data, keys và uploads cùng thời điểm. Có thể dùng tính năng Export volume của Docker Desktop khi stack đã dừng bằng docker compose stop. Mã hóa bản sao, đặc biệt là keys. Giữ nguyên bản gốc, không xóa volume và không đổi tên project khi khởi động lại.
+
+Để thử phục hồi, dùng tên project khác, tạo volume mới, nhập cả ba bản sao bằng Docker Desktop khi các container mới đã dừng. Dùng cùng phiên bản PostgreSQL, đặt FRONTEND_PORT riêng và chạy docker compose -p ten-thu up -d --build đúng tên project đã tạo. Kiểm tra health, số tài khoản, điểm đã công bố và phát lại một tệp mẫu trước khi quyết định chuyển sang bản phục hồi. Không chạy baseline trên DB đã phục hồi. Không chia sẻ khóa trong báo cáo.
+
+---
+
 # CI/CD Production
 
 Branch deploy: `production` (trigger khi merge Pull Request vào nhánh này)

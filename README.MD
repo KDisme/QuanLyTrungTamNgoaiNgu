@@ -1,5 +1,33 @@
 # Quản Lý Trung Tâm Ngoại Ngữ
 
+## Chạy thử trên máy cá nhân
+
+1. Giải nén, mở thư mục chứa compose.yaml. Cần Docker Desktop hoặc Docker Engine có Compose v2, mạng để tải image và dependency lần đầu. Không cần cài riêng Node hay PostgreSQL, không cần GitHub Actions.
+2. Chạy lệnh dưới đây. Lần đầu cần chờ PostgreSQL khởi tạo, migration và backend healthy.
+
+```bash
+docker compose up --build
+```
+
+3. Mở cửa sổ lệnh thứ hai tại cùng thư mục. Kiểm tra bằng `docker compose ps`, truy cập [Health](http://localhost:8080/health) và [Đăng nhập demo](http://localhost:8080/demo/login). Nếu cổng bị trùng, tạo .env ở thư mục gốc với FRONTEND_PORT=8081 rồi chạy lại và dùng cổng mới.
+4. Tài khoản giả dùng địa chỉ admin@demo.test, staff@demo.test, teacher@demo.test hoặc student@demo.test. Mật khẩu demo được tự sinh trong volume keys. Trên Windows dùng PowerShell để sao chép trực tiếp vào clipboard, dán tại ô mật khẩu rồi xóa clipboard sau khi dùng.
+
+```powershell
+(docker compose exec -T backend cat /keys/demo).Trim() | Set-Clipboard
+```
+
+Trên macOS dùng `docker compose exec -T backend cat /keys/demo | pbcopy`. Linux có Wayland dùng `docker compose exec -T backend cat /keys/demo | wl-copy`. Không quay màn hình nội dung khóa. Giá trị ban đầu chỉ có hiệu lực khi chưa đổi mật khẩu tài khoản. Cấu hình demo dùng chung mật khẩu cho bốn vai trò và chỉ công bố cổng trên loopback. Không sử dụng làm production.
+
+5. Dừng bằng `docker compose stop`, chạy lại bằng `docker compose start` hoặc `docker compose up -d`. Không xóa volume. Nếu lỗi xem `docker compose logs --tail=80 postgres backend` tại máy và che dữ liệu riêng trước khi chia sẻ. Xem DEPLOYMENT.md về sao lưu.
+6. Khi chưa có GEMINI_API_KEY, bài thi chuyển sang chấm tay. Xem GEMINI_SETUP.md để cấu hình AI. Mặc định local chỉ gửi Writing và giữ Speaking cho giáo viên. Đăng nhập Google, email và thanh toán thật cần thông tin của dịch vụ riêng.
+
+### Thứ tự diễn tập
+
+Bản local có bốn tài khoản và hồ sơ thử, chưa có lớp, bộ đề hoàn chỉnh hay dữ liệu học viên thật. Admin tạo chi nhánh, lớp, phân công giáo viên và thêm học viên. Tạo ngân hàng câu hỏi, lập bộ đề và mở kỳ thi cho lớp. Học viên làm bài trên trình duyệt có quyền microphone. Giáo viên vào mục chấm, chọn Danh sách, kiểm tra từng tiêu chí, lưu rồi Công bố. Học viên xem Chi tiết. Dùng hồ sơ trình duyệt khác nhau cho từng vai trò vì phiên đăng nhập được lưu theo origin. Không dùng đề rút gọn của QA để báo cáo kết quả nghiên cứu.
+
+Các tệp docker-compose.prod.yml và .github/workflows là quy trình cũ độc lập. Không cần kích hoạt khi demo. Tình trạng kiểm thử và giới hạn nằm trong docs/audit/FINAL_REPORT.md.
+
+
 Hệ thống quản lý trung tâm ngoại ngữ **đa chi nhánh (multi-tenant)**, hỗ trợ 4 vai trò: **Admin**, **Nhân viên (Staff)**, **Giáo viên (Teacher)**, **Học viên (Student)**. Bao gồm quản lý lớp học, lịch học, điểm danh, học phí, ngân hàng câu hỏi thi (TOEIC/VSTEP), thi thử, bài tập về nhà, thông báo và nhật ký hoạt động.
 
 ---
@@ -58,7 +86,7 @@ QuanLyTrungTamNgoaiNgu/
 │           ├── tuition/       # Học phí
 │           ├── expenses/      # Chi phí
 │           └── student/       # Các trang riêng cho học viên
-└── db0709.sql               # Dump database mẫu
+└── compose.yaml             # Stack local, DDL tại backend/src/config/baseline.sql
 ```
 
 ---
@@ -103,7 +131,7 @@ admin > staff > teacher > student
 #### Chấm AI VSTEP Writing/Speaking (Google Gemini)
 
 - Listening và Reading được chấm tự động từ đáp án trắc nghiệm.
-- Sau khi học viên nộp bài VSTEP đủ bốn kỹ năng, backend tự tạo tác vụ AI cho Writing và Speaking.
+- Khi có cấu hình AI, backend tự xếp việc chấm VSTEP trong giao dịch nộp. Compose local mặc định chỉ gửi Writing. Không có khóa thì giáo viên chấm thủ công.
 - Writing được chấm theo 5 tiêu chí; Task 1 và Task 2 cùng thang 10, điểm Writing = Task 1 × 1/3 + Task 2 × 2/3.
 - Speaking được chấm theo Grammar, Vocabulary, Pronunciation/Intelligibility, Fluency và Content.
 - Điểm AI luôn là bản nháp — Teacher/Admin phải duyệt trước, sau đó bấm **Công bố** thì học viên mới xem được kết quả.
@@ -113,7 +141,7 @@ Cấu hình trong `backend/.env` (xem mẫu tại [`backend/.env.example`](./bac
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_GRADING_MODEL=gemini-2.0-flash
+GEMINI_GRADING_MODEL=
 GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 AI_GRADING_TIMEOUT_MS=120000
 ```
@@ -155,65 +183,11 @@ AI_GRADING_TIMEOUT_MS=120000
 
 ---
 
-## 6. Cài đặt & chạy dự án
+## 6. Cài đặt
 
-### Yêu cầu
-- Node.js >= 18 (khuyến nghị bản LTS gần nhất)
-- PostgreSQL >= 14 đã cài đặt và đang chạy
+Cách chạy local bằng Docker ở đầu tài liệu. Nếu phát triển ngoài Docker, dùng Node 20 và PostgreSQL 17, tạo database riêng trống, nạp duy nhất một lần bằng psql với tùy chọn ON_ERROR_STOP và tệp backend/src/config/baseline.sql. Không nạp tệp nền vào DB đã có dữ liệu. Sao chép backend/.env.example thành backend/.env, điền thông số DB, JWT_SECRET và FRONTEND_URL. Mỗi thư mục backend và frontend chạy npm ci rồi npm run dev trong hai cửa sổ riêng. API tự chạy migration khi khởi động. Bản phát triển ngoài Docker không tự tạo tài khoản nếu không cấu hình LOCAL_KEYS_DIR.
 
-### Bước 1 — Clone & cài phụ thuộc
-
-```bash
-git clone <repo-url>
-cd QuanLyTrungTamNgoaiNgu
-```
-
-### Bước 2 — Cấu hình môi trường Backend
-
-```bash
-cd backend
-cp .env.example .env
-```
-
-Mở `backend/.env` và điền các giá trị thực:
-
-| Biến | Mô tả |
-|---|---|
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Thông tin kết nối PostgreSQL |
-| `JWT_SECRET` | Chuỗi bí mật ký JWT, dài ít nhất 32 ký tự |
-| `FRONTEND_URL` | URL frontend để cấu hình CORS |
-| `GEMINI_API_KEY` | API key Gemini để chấm VSTEP AI (tuỳ chọn) |
-
-### Bước 3 — Chạy Migration & khởi động Backend
-
-```bash
-# Vẫn trong thư mục backend/
-npm install
-npm run migrate   # Khởi tạo / cập nhật schema DB
-npm run dev       # Development (nodemon)
-# hoặc
-npm start         # Production
-```
-
-Server khởi động tại `http://localhost:3001` (hoặc theo `PORT` trong `.env`).
-
-### Bước 4 — Khởi động Frontend
-
-```bash
-cd ../frontend
-npm install
-npm run dev
-```
-
-Truy cập `http://localhost:5173/{tenantSlug}/login` để đăng nhập (tenant mặc định: `demo`).
-
-### Import dữ liệu mẫu (tuỳ chọn)
-
-```bash
-psql -U postgres -d quanly_trungtam -f db0709.sql
-```
-
----
+Xem backend/qa/README.md để chạy bộ QA trên DB thử riêng. Kịch bản k6 chỉ chạy trên dữ liệu QA với ADMIN_ID, ADMIN_PASS và STUDENT_PASSWORD do người kiểm thử cung cấp. Không dùng tài khoản thật. Không chia sẻ seed.json.
 
 ## 7. Biến môi trường — Tham khảo đầy đủ
 
@@ -234,3 +208,8 @@ Xem file [`backend/.env.example`](./backend/.env.example) để biết toàn b�
 ## 9. Giấy phép
 
 Dự án nội bộ — chưa công khai giấy phép sử dụng.
+
+
+## Cập nhật đồng hồ thi thử BUG-026
+
+Đợi các lượt thi đang diễn ra kết thúc. Sao lưu dữ liệu, giữ nguyên tên dự án Compose và volume. Cập nhật đồng thời frontend và backend bằng docker compose up -d --build. Backend tự chạy migration khi khởi động. Với Vite chạy riêng, khởi động lại cả API và Vite. Tải lại trang. Khi thoát, đồng hồ vẫn chạy. Khi mở lại lượt đang làm, hệ thống bỏ qua kiểm tra thiết bị. Cùng trình duyệt và địa chỉ web sẽ nhớ Part và vị trí cuộn nếu bộ nhớ trang còn khả dụng và kỹ năng còn giờ. Khi đổi máy, hệ thống lấy kỹ năng và thời gian từ máy chủ.

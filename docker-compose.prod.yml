@@ -23,7 +23,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      PORT: ${PORT}
+      PORT: "3001"
       NODE_ENV: production
       DB_HOST: postgres
       DB_PORT: 5432
@@ -36,7 +36,7 @@ services:
       DEFAULT_TENANT_SLUG: ${DEFAULT_TENANT_SLUG}
       DEFAULT_TENANT_NAME: ${DEFAULT_TENANT_NAME}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_GRADING_MODEL: ${GEMINI_GRADING_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_GRADING_MODEL: ${GEMINI_GRADING_MODEL:-}
       PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
       PAYOS_API_KEY: ${PAYOS_API_KEY:-}
       PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
@@ -47,7 +47,7 @@ services:
     volumes:
       - backend_uploads:/app/uploads
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:${PORT}/health >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/health >/dev/null 2>&1 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10

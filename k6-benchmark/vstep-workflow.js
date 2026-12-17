@@ -22,8 +22,11 @@ export const options = {
   scenarios: {
     vstep: { executor: 'per-vu-iterations', vus: VUS, iterations: 1, maxDuration: '10m' },
   },
-  // Ngưỡng "max>=0" luôn đúng — chỉ để k6 tạo số liệu riêng cho từng bước (không phải ngưỡng chấp nhận).
-  thresholds: Object.fromEntries(STEPS.map((s) => [`http_req_duration{step:${s}}`, ['max>=0']])),
+  thresholds: {
+    http_req_failed: [`rate<${__ENV.MAX_ERROR_RATE || 0.01}`],
+    session_completed: [`rate>=${__ENV.MIN_COMPLETION_RATE || 0.99}`],
+    ...Object.fromEntries(STEPS.map(s => [`http_req_duration{step:${s}}`, [`p(95)<${__ENV.P95_MS || 2000}`]])),
+  },
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
 };
 
