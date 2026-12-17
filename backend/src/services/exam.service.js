@@ -214,7 +214,7 @@ class ExamService {
          LEFT JOIN exam_question_options o ON o.question_id = q.id
          WHERE ${where}
          GROUP BY q.id
-         ORDER BY q.created_at DESC
+         ORDER BY q.created_at DESC, q.id DESC
          LIMIT $${idx} OFFSET $${idx + 1}`,
         [...params, toInt(limit, 20), offset]
       )

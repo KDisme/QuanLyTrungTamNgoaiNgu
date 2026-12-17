@@ -11,11 +11,110 @@ const FORMAT_META: Record<string, { label: string; examType: string; duration: n
   VSTEP_4_SKILLS: { label: 'VSTEP bốn kỹ năng', examType: 'VSTEP', duration: 172, oneWay: true, desc: 'Listening 40 phút, Reading 60 phút, Writing 60 phút, Speaking 12 phút; tổng 172 phút, chấm 4 kỹ năng thang 10' },
 };
 
+type ExamSetQuestion = {
+  id: number;
+  skill: string;
+  part: string;
+  question_text?: string;
+  topic?: string;
+  question_group?: string;
+};
+
+type BlueprintPart = { skill: string; part: string; count: number };
+
+function ExamSetQuestionPicker({ formatCode, initialQuestions, blueprint, questionIds, onToggle, editing }: {
+  formatCode: string;
+  initialQuestions: ExamSetQuestion[];
+  blueprint: BlueprintPart[];
+  questionIds: number[];
+  onToggle: (id: number, checked: boolean) => void;
+  editing: boolean;
+}) {
+  const skills = formatCode === 'TOEIC_LR' ? ['Listening', 'Reading'] : ['Listening', 'Reading', 'Writing', 'Speaking'];
+  const [skill, setSkill] = useState(() => skills.find(value => initialQuestions.some(question => question.skill === value)) ?? skills[0]);
+  const [showBank, setShowBank] = useState(!editing);
+  const [bank, setBank] = useState<ExamSetQuestion[] | null>(null);
+  const [bankError, setBankError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function loadBank() {
+      const questions: ExamSetQuestion[] = [];
+      const limit = 1000;
+      try {
+        for (let page = 1; active; page++) {
+          const { data } = await examQuestionsApi.getAll({ formatCode, status: 'active', page, limit });
+          if (!active) return;
+          const rows: ExamSetQuestion[] = data.questions || [];
+          questions.push(...rows);
+          if (rows.length < limit || questions.length >= Number(data.total)) break;
+        }
+        if (active) setBank(questions);
+      } catch {
+        if (active) setBankError(true);
+      }
+    }
+    void loadBank();
+    return () => { active = false; };
+  }, [formatCode]);
+
+  const selectedIds = new Set(questionIds);
+  const questionsById = new Map((bank ?? []).map(question => [question.id, question]));
+  for (const question of initialQuestions) questionsById.set(question.id, question);
+  const selected = questionIds.flatMap(id => {
+    const question = questionsById.get(id);
+    return question ? [question] : [];
+  });
+  const visible = showBank ? [...selected, ...(bank ?? []).filter(question => !selectedIds.has(question.id))] : selected;
+  const targets = new Map(blueprint.filter(rule => rule.skill === skill).map(rule => [rule.part, rule.count]));
+  const parts = new Map<string, ExamSetQuestion[]>(Array.from(targets.keys(), part => [part, []]));
+  for (const question of visible) {
+    if (question.skill !== skill) continue;
+    const group = parts.get(question.part) ?? [];
+    group.push(question);
+    parts.set(question.part, group);
+  }
+
+  return <section className="form-group" aria-label="Chọn câu hỏi">
+    <div className="flex items-center justify-between" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+      <strong>Câu hỏi trong đề ({questionIds.length})</strong>
+      <div role="group" aria-label="Nguồn câu hỏi" style={{ display: 'flex', gap: 6 }}>
+        <button type="button" className={`btn btn-sm ${showBank ? 'btn-secondary' : 'btn-primary'}`} aria-pressed={!showBank} onClick={() => setShowBank(false)}>Đã chọn</button>
+        <button type="button" className={`btn btn-sm ${showBank ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={showBank} onClick={() => setShowBank(true)}>Ngân hàng câu hỏi</button>
+      </div>
+    </div>
+    <div className="tabs" role="group" aria-label="Lọc theo kỹ năng" style={{ flexWrap: 'wrap', marginBottom: 12 }}>
+      {skills.map(value => <button key={value} type="button" className={`tab${value === skill ? ' active' : ''}`} aria-pressed={value === skill} onClick={() => setSkill(value)}>
+        {value} ({selected.filter(question => question.skill === value).length})
+      </button>)}
+    </div>
+    {showBank && bankError && <p role="alert">Không tải được ngân hàng câu hỏi.</p>}
+    {showBank && !bankError && bank === null && <Loading />}
+    {parts.size ? <div key={`${skill}-${showBank}`} className="table-container" style={{ maxHeight: 340, overflow: 'auto' }}>
+      <table aria-label={`Câu hỏi ${skill}`}>
+        {Array.from(parts).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([part, questions]) => {
+          const count = selected.filter(question => question.skill === skill && question.part === part).length;
+          const target = targets.get(part);
+          return <tbody key={part}>
+            <tr><th colSpan={2} scope="rowgroup" style={{ padding: '10px 16px', textAlign: 'left', background: 'var(--gray-50)' }}>
+              {part} · {target ? `${count}/${target} đã chọn` : `${count} đã chọn`}
+              {target && count < target ? <span style={{ marginLeft: 8, color: 'var(--gray-600)' }}>· Thiếu {target - count}</span> : null}
+            </th></tr>
+            {questions.map(question => <tr key={question.id}>
+              <td style={{ width: 42 }}><input type="checkbox" aria-label={`Chọn câu hỏi ${question.id} trong ${part}`} checked={selectedIds.has(question.id)} onChange={event => onToggle(question.id, event.target.checked)} /></td>
+              <td style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{question.question_text?.trim() || question.topic || question.question_group || `Câu hỏi #${question.id}`}</td>
+            </tr>)}
+            {!questions.length && <tr><td colSpan={2}>{showBank ? (bank === null ? 'Chưa có câu hỏi để hiển thị.' : 'Ngân hàng chưa có câu hỏi cho phần này.') : 'Chưa chọn câu hỏi cho phần này.'}</td></tr>}
+          </tbody>;
+        })}
+      </table>
+    </div> : (!showBank || bank !== null) && <EmptyState message={showBank ? 'Ngân hàng chưa có câu hỏi cho kỹ năng này.' : 'Chưa chọn câu hỏi cho kỹ năng này.'} />}
+  </section>;
+}
+
 function ExamSetForm({ initial, onClose, onSuccess }: { initial?: any; onClose: () => void; onSuccess: () => void }) {
-  const [questions, setQuestions] = useState<any[]>([]);
   const initialFormat = initial?.format_code || 'TOEIC_LR';
   const [form, setForm] = useState<any>({ title: initial?.title || '', formatCode: initialFormat, examType: FORMAT_META[initialFormat]?.examType || 'TOEIC', description: initial?.description || '', durationMinutes: initial?.duration_minutes || FORMAT_META[initialFormat]?.duration || 120, totalScore: initial?.total_score || 100, status: initial?.status || 'draft', settings: initial?.settings || { oneWayNavigation: !!FORMAT_META[initialFormat]?.oneWay }, questionIds: initial?.questions?.map((q: any) => q.id) || [] });
-  useEffect(() => { examQuestionsApi.getAll({ formatCode: form.formatCode, status: 'active', limit: 1000 }).then(res => setQuestions(res.data.questions || [])); }, [form.formatCode]);
   const submit = async () => {
     if (!form.title.trim()) return toast.error('Vui lòng nhập tên bộ đề');
     try { if (initial) await examSetsApi.update(initial.id, form); else await examSetsApi.create(form); toast.success('Đã lưu bộ đề'); onSuccess(); onClose(); }
@@ -23,7 +122,18 @@ function ExamSetForm({ initial, onClose, onSuccess }: { initial?: any; onClose: 
   };
   return <Modal title={initial ? 'Sửa bộ đề' : 'Tạo bộ đề thủ công'} size="lg" onClose={onClose} footer={<><button className="btn btn-secondary" onClick={onClose}>Huỷ</button><button className="btn btn-primary" onClick={submit}>Lưu</button></>}>
     <div className="grid-2"><div className="form-group" style={{ gridColumn: '1/-1' }}><label className="form-label">Tên bộ đề <span className="required">*</span></label><input className="form-input" value={form.title} onChange={e => setForm((f: any) => ({ ...f, title: e.target.value }))} /></div><div className="form-group"><label className="form-label">Format đề</label><select className="form-select" value={form.formatCode} onChange={e => { const meta = FORMAT_META[e.target.value]; setForm((f: any) => ({ ...f, formatCode: e.target.value, examType: meta.examType, durationMinutes: meta.duration, settings: { ...f.settings, oneWayNavigation: !!meta.oneWay }, questionIds: [] })); }}>{Object.entries(FORMAT_META).map(([code, meta]) => <option key={code} value={code}>{meta.label}</option>)}</select><div style={{ color: 'var(--gray-500)', fontSize: 12, marginTop: 4 }}>{FORMAT_META[form.formatCode]?.desc}</div></div><div className="form-group"><label className="form-label">Thời gian phút</label><input type="number" className="form-input" value={form.durationMinutes} onChange={e => setForm((f: any) => ({ ...f, durationMinutes: Number(e.target.value) }))} /></div><div className="form-group"><label className="form-label">Tổng điểm</label><input type="number" className="form-input" value={form.totalScore} onChange={e => setForm((f: any) => ({ ...f, totalScore: Number(e.target.value) }))} /></div><div className="form-group"><label className="form-label">Trạng thái</label><select className="form-select" value={form.status} onChange={e => setForm((f: any) => ({ ...f, status: e.target.value }))}><option value="draft">Nháp</option><option value="active">Công bố</option><option value="inactive">Khoá</option><option value="archived">Lưu trữ</option></select></div><label style={{ display: 'flex', gap: 8, alignItems: 'center', gridColumn: '1/-1', padding: '8px 0' }}><input type="checkbox" checked={!!form.settings?.oneWayNavigation} onChange={e => setForm((f: any) => ({ ...f, settings: { ...f.settings, oneWayNavigation: e.target.checked } }))} /> Áp dụng khóa điều hướng giữa các phần thi {form.formatCode === 'VSTEP_4_SKILLS' ? '(khuyến nghị bật cho VSTEP)' : ''}</label><div className="form-group" style={{ gridColumn: '1/-1' }}><label className="form-label">Mô tả</label><textarea className="form-textarea" value={form.description} onChange={e => setForm((f: any) => ({ ...f, description: e.target.value }))} /></div></div>
-    <div className="form-group"><label className="form-label">Chọn câu hỏi ({form.questionIds.length})</label><div className="table-container" style={{ maxHeight: 280, overflow: 'auto' }}><table><thead><tr><th></th><th>Câu hỏi</th><th>Kỹ năng</th><th>Part</th></tr></thead><tbody>{questions.map(q => <tr key={q.id}><td><input type="checkbox" checked={form.questionIds.includes(q.id)} onChange={e => setForm((f: any) => ({ ...f, questionIds: e.target.checked ? [...f.questionIds, q.id] : f.questionIds.filter((id: number) => id !== q.id) }))} /></td><td>{q.question_text}</td><td>{q.skill}</td><td>{q.part}</td></tr>)}</tbody></table></div></div>
+    <ExamSetQuestionPicker
+      key={form.formatCode}
+      formatCode={form.formatCode}
+      initialQuestions={form.formatCode === initialFormat ? initial?.questions ?? [] : []}
+      blueprint={form.formatCode === initialFormat && Array.isArray(initial?.blueprint) ? initial.blueprint : []}
+      questionIds={form.questionIds}
+      editing={!!initial}
+      onToggle={(id, checked) => setForm((current: any) => ({
+        ...current,
+        questionIds: checked ? [...current.questionIds, id] : current.questionIds.filter((questionId: number) => questionId !== id),
+      }))}
+    />
   </Modal>;
 }
 
