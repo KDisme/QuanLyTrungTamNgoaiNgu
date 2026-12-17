@@ -5,6 +5,7 @@ import { ArrowLeft, Camera, CheckCircle2, Headphones, Mic, Pause, Play, RotateCc
 import { mockExamsApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
 import { Badge, EmptyState, Loading, SecureAudio } from '../../components/common';
+import { clearChunks, loadChunks, saveChunk } from '../../utils/recordingBackup';
 
 type PageMode = 'mock' | 'practice';
 type RecordingState = {
@@ -69,6 +70,24 @@ const getSpeakingTiming = (section: any) => {
   const prep = Number(first.prep_seconds ?? first.prepSeconds ?? displayConfig.prepSeconds ?? (partNo === 1 ? 0 : 60));
   const response = Number(first.response_seconds ?? first.responseSeconds ?? first.section_seconds ?? first.sectionSeconds ?? displayConfig.responseSeconds ?? displayConfig.sectionSeconds ?? (partNo === 3 ? 240 : 180));
   return { prepSeconds: Math.max(0, prep || 0), responseSeconds: Math.max(1, response || (partNo === 3 ? 240 : 180)) };
+};
+type SpeakingSegment = { key: string; questionId: number; phase: 'prep' | 'recording'; start: number; end: number };
+// Lịch Speaking tính theo giây kể từ lúc bắt đầu kỹ năng: Part1 → (chuẩn bị, nói) Part2 → (chuẩn bị, nói) Part3.
+// Mọi giai đoạn đều suy ra từ thời gian đã trôi qua do backend cung cấp, nên F5 không làm reset đồng hồ từng Part.
+const buildSpeakingTimeline = (allSections: any[]) => {
+  const segments: SpeakingSegment[] = [];
+  let cursor = 0;
+  allSections.filter((s: any) => s.skill === 'Speaking').forEach((section: any) => {
+    const timing = getSpeakingTiming(section);
+    const questionId = Number(section.questions?.[0]?.id);
+    if (timing.prepSeconds > 0) {
+      segments.push({ key: section.key, questionId, phase: 'prep', start: cursor, end: cursor + timing.prepSeconds });
+      cursor += timing.prepSeconds;
+    }
+    segments.push({ key: section.key, questionId, phase: 'recording', start: cursor, end: cursor + timing.responseSeconds });
+    cursor += timing.responseSeconds;
+  });
+  return { segments, total: cursor };
 };
 const getGroupContent = (q: any) => {
   const direct = q.group_content || q.groupContent || q.question_group || q.questionGroup || '';
@@ -198,7 +217,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const [activeSectionKey, setActiveSectionKey] = useState('');
   const [unlockedSkillIndex, setUnlockedSkillIndex] = useState(0);
   const [skillRemainingSeconds, setSkillRemainingSeconds] = useState<number | null>(null);
-  const [speakingIntroSeconds, setSpeakingIntroSeconds] = useState<number | null>(null);
+  const [micSilent, setMicSilent] = useState(false);
   const [speakingFlow, setSpeakingFlow] = useState<SpeakingFlowState | null>(null);
   const [autoSpeakingAudioKeys, setAutoSpeakingAudioKeys] = useState<Record<string, boolean>>({});
   const [micTest, setMicTest] = useState<RecordingState>({ status: 'idle' });
@@ -210,11 +229,24 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const recordingStartedAtRef = useRef<number>(0);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const examTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const speakingIntroTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const speakingFlowTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speakingEpochRef = useRef<number | null>(null);
+  const speakingTickRef = useRef<() => void>();
+  const lastSpeakingKeyRef = useRef('');
+  const autoStartedSegRef = useRef('');
+  const speakingDoneRef = useRef(false);
+  const startingMicRef = useRef(false);
+  const recordingSessionRef = useRef(0);
+  const recoveredUrlsRef = useRef<Record<number, string[]>>({});
+  const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const recordingsRef = useRef<Record<number, RecordingState>>({});
   const audioRefs = useRef<Record<string, HTMLAudioElement>>({});
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attemptId = useRef<number>();
+  const draftQueue = useRef(Promise.resolve());
+  const audioPending = useRef(new Map<number, Promise<any>>());
+  const audioDrafts = useRef(new Map<number, any>());
+  const uploaded = useRef(new WeakMap<Blob, string>());
   const lastAutoSaveRef = useRef('');
   const submittedRef = useRef(false);
 
@@ -240,8 +272,8 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     return () => {
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       if (examTimerRef.current) clearInterval(examTimerRef.current);
-      if (speakingIntroTimerRef.current) clearInterval(speakingIntroTimerRef.current);
-      if (speakingFlowTimerRef.current) clearInterval(speakingFlowTimerRef.current);
+      if (levelTimerRef.current) clearInterval(levelTimerRef.current);
+      audioCtxRef.current?.close().catch(() => {});
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
       streamRef.current?.getTracks().forEach(track => track.stop());
       Object.values(audioRefs.current).forEach(el => el.pause());
@@ -366,18 +398,91 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     setAudioStates(prev => ({ ...prev, [key]: { ...defaultAudioState, ...(prev[key] || {}), ...patch } }));
   };
 
-  const findFirstSectionBySkillIndex = (index: number) => sections.find((s: any) => getSkillIndex(s.skill) === index);
   const getUnansweredInSkill = (skill: string) => answerableQuestions.filter((q: any) => q.skill === skill && !answeredIds.has(Number(q.id))).length;
-  const goToSkillIndex = (targetIndex: number) => {
-    const section = findFirstSectionBySkillIndex(targetIndex);
-    if (!section) return false;
-    pauseAllAudio();
-    setUnlockedSkillIndex(Math.max(unlockedSkillIndex, targetIndex));
-    setActiveSectionKey(section.key);
-    setSkillRemainingSeconds(getSkillSeconds(section.skill));
-    if (section.skill === 'Speaking' && mode === 'mock' && isOneWay) setSpeakingIntroSeconds(60);
-    return true;
+  const resumeId = mode === 'mock' && canSubmit && studentRow?.latest_attempt_status === 'in_progress'
+    ? Number(studentRow.latest_attempt_id) : undefined;
+  const [resumeFailed, setResumeFailed] = useState(false);
+  const positionKey = (attempt: number) => 'mock-position:' + studentRow.id + ':' + attempt;
+  const restoredPosition = useRef<{ top: number; passage: number }>();
+  const clockBusy = useRef(false);
+  const clockEnd = useRef(0);
+  const [expired, setExpired] = useState(false);
+  const nextIndex = sections.map((s: any) => getSkillIndex(s.skill)).find((i: number) => i > unlockedSkillIndex);
+  const syncClock = async (target?: { skill: string; key: string }) => {
+    if (clockBusy.current || submittedRef.current || !studentRow?.id) return;
+    clockBusy.current = true;
+    try {
+      if (target) await saveDraft();
+      const { data } = await mockExamsApi.start(studentRow.id, {
+        attemptId: attemptId.current, nextSkill: target?.skill,
+      });
+      if (submittedRef.current) return;
+      const section = data.skill ? sections.find((s: any) => s.skill === data.skill) : sections[0];
+      if (!section || !Number.isFinite(data.skill_remaining_ms)) throw new Error();
+      attemptId.current = Number(data.attempt.id);
+      clockEnd.current = Date.now() + data.skill_remaining_ms;
+      // Mốc bắt đầu Speaking theo đồng hồ backend: dùng để suy ra Part/giai đoạn hiện tại (BUG-029).
+      speakingEpochRef.current = data.skill === 'Speaking' ? Date.now() - Number(data.skill_elapsed_ms || 0) : null;
+      setSkillRemainingSeconds(Math.ceil(data.skill_remaining_ms / 1000));
+      setExpired(data.expired);
+      if (!started || (data.skill && getSkillIndex(data.skill) !== unlockedSkillIndex)) {
+        pauseAllAudio();
+        setUnlockedSkillIndex(getSkillIndex(section.skill));
+        let key = target && target.skill === section.skill ? target.key : section.key;
+        if (!started && resumeId) {
+          try {
+            const saved = JSON.parse(localStorage.getItem(positionKey(resumeId)) || 'null');
+            const previous = sections.find((item: any) => item.key === saved?.key);
+            if (previous && (!data.skill || previous.skill === section.skill)) {
+              key = previous.key;
+              restoredPosition.current = saved;
+            }
+          } catch { /* Storage may be unavailable. Keep the server-selected skill. */ }
+        }
+        setActiveSectionKey(key);
+      }
+      setStarted(true);
+      if (data.expired && recordingQuestionRef.current) stopRecording();
+    } catch (err: any) {
+      if (!started && resumeId) setResumeFailed(true);
+      toast.error(err.response?.data?.message || 'Chưa đồng bộ được thời gian thi. Kiểm tra kết nối mạng.');
+    } finally {
+      clockBusy.current = false;
+    }
   };
+
+  useEffect(() => {
+    if (!resumeId || started || resumeFailed) return;
+    attemptId.current = resumeId;
+    void syncClock();
+  }, [resumeId, started, resumeFailed]);
+
+  React.useLayoutEffect(() => {
+    if (!started || !attemptId.current || expired || justSubmitted) return;
+    const key = positionKey(attemptId.current);
+    const passage = document.querySelector<HTMLElement>('.reading-passage');
+    const saved = restoredPosition.current;
+    restoredPosition.current = undefined;
+    if (passage) passage.scrollTop = saved?.passage || 0;
+    window.scrollTo(0, saved?.top || 0);
+    const remember = () => {
+      if (submittedRef.current) return;
+      try {
+        localStorage.setItem(key, JSON.stringify({
+          key: activeSectionKey, top: window.scrollY, passage: passage?.scrollTop || 0,
+        }));
+      } catch { /* Storage is optional. */ }
+    };
+    remember();
+    window.addEventListener('scroll', remember, { passive: true });
+    passage?.addEventListener('scroll', remember, { passive: true });
+    window.addEventListener('pagehide', remember);
+    return () => {
+      window.removeEventListener('scroll', remember);
+      passage?.removeEventListener('scroll', remember);
+      window.removeEventListener('pagehide', remember);
+    };
+  }, [started, activeSectionKey, expired, justSubmitted]);
 
   const switchSection = (key: string) => {
     let target = sections.find((s: any) => s.key === key);
@@ -400,7 +505,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
         toast.error('Bạn đã chuyển sang kỹ năng mới nên không thể quay lại kỹ năng trước đó.');
         return;
       }
-      if (targetSkillIndex > unlockedSkillIndex + 1) {
+      if (targetSkillIndex !== nextIndex) {
         toast.error('Bài thi cần làm theo thứ tự tuần tự giữa các kỹ năng.');
         return;
       }
@@ -408,11 +513,12 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       const warning = missing > 0 ? `\n\nBạn còn ${missing} câu trong kỹ năng ${activeSkill} chưa trả lời.` : '';
       const ok = window.confirm(`Bạn có chắc chắn muốn chuyển sang kỹ năng ${target.skill}?${warning}\n\nSau khi chuyển kỹ năng, bạn không thể quay lại kỹ năng trước đó.`);
       if (!ok) return;
-      pauseAllAudio();
-      setUnlockedSkillIndex(targetSkillIndex);
-      setActiveSectionKey(target.key);
-      setSkillRemainingSeconds(getSkillSeconds(target.skill));
-      if (target.skill === 'Speaking') setSpeakingIntroSeconds(60);
+      if (isVstep) void syncClock(target);
+      else {
+        pauseAllAudio();
+        setUnlockedSkillIndex(targetSkillIndex);
+        setActiveSectionKey(target.key);
+      }
       return;
     }
     pauseAllAudio();
@@ -422,89 +528,30 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const startExam = async () => {
     if (mode !== 'mock') return;
     if (!canSubmit) return toast.error('Kỳ thi chưa mở hoặc bạn không thể làm bài');
-    let serverRemaining: number | null = null;
-    try {
-      if (studentRow?.id) {
-        const res = await mockExamsApi.start(studentRow.id);
-        serverRemaining = typeof res.data?.remaining_seconds === 'number' ? res.data.remaining_seconds : null;
+    await syncClock();
+  };
+
+  useEffect(() => {
+    if (mode !== 'mock' || !started || expired || justSubmitted) return;
+    let retryAt = 0;
+    const refresh = () => {
+      if (!document.hidden && !clockBusy.current) {
+        retryAt = Date.now() + 5000;
+        void syncClock();
       }
-    } catch (err: any) {
-      return toast.error(err.response?.data?.message || 'Không thể bắt đầu bài thi');
-    }
-    submittedRef.current = false;
-    setStarted(true);
-    setUnlockedSkillIndex(0);
-    const first = sections[0];
-    if (first) {
-      setActiveSectionKey(first.key);
-      const firstSkillTime = getSkillSeconds(first.skill);
-      const initialRemaining = isVstep
-        ? (serverRemaining !== null ? Math.min(serverRemaining, firstSkillTime) : firstSkillTime)
-        : (serverRemaining !== null ? serverRemaining : firstSkillTime);
-      setSkillRemainingSeconds(initialRemaining);
-    }
-  };
-
-  useEffect(() => {
-    if (mode !== 'mock' || !started || skillRemainingSeconds === null) return;
-    if (examTimerRef.current) clearInterval(examTimerRef.current);
+    };
     examTimerRef.current = setInterval(() => {
-      setSkillRemainingSeconds(prev => {
-        if (prev === null) return prev;
-        if (prev <= 1) {
-          if (examTimerRef.current) clearInterval(examTimerRef.current);
-          const nextIndex = unlockedSkillIndex + 1;
-          const hasNext = !!findFirstSectionBySkillIndex(nextIndex);
-          if (hasNext) {
-            setTimeout(() => {
-              toast.error(`Đã hết thời gian ${activeSkill}. Hệ thống chuyển sang kỹ năng tiếp theo.`);
-              goToSkillIndex(nextIndex);
-            }, 0);
-          } else {
-            toast.error('Đã hết thời gian làm bài. Hãy nộp bài.');
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => { if (examTimerRef.current) clearInterval(examTimerRef.current); };
-  }, [started, mode, activeSkill, unlockedSkillIndex, sections.length]);
-
-  useEffect(() => {
-    if (speakingIntroSeconds === null) return;
-    if (speakingIntroTimerRef.current) clearInterval(speakingIntroTimerRef.current);
-    speakingIntroTimerRef.current = setInterval(() => {
-      setSpeakingIntroSeconds(prev => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          if (speakingIntroTimerRef.current) clearInterval(speakingIntroTimerRef.current);
-          return null;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => { if (speakingIntroTimerRef.current) clearInterval(speakingIntroTimerRef.current); };
-  }, [speakingIntroSeconds !== null]);
-
-
-  const getNextSpeakingSection = (sectionKey: string) => {
-    const speakingSections = sections.filter((s: any) => s.skill === 'Speaking');
-    const currentIndex = speakingSections.findIndex((s: any) => s.key === sectionKey);
-    return currentIndex >= 0 ? speakingSections[currentIndex + 1] : null;
-  };
-
-  const finishSpeakingSection = (sectionKey: string) => {
-    const next = getNextSpeakingSection(sectionKey);
-    if (next) {
-      pauseAllAudio();
-      setActiveSectionKey(next.key);
-      toast.success(`${next.part}: hệ thống chuyển câu hỏi mới và bắt đầu 60 giây chuẩn bị.`);
-    } else {
-      pauseAllAudio();
-      toast.success('Đã hoàn thành phần Speaking. Bạn có thể nộp bài.');
-    }
-  };
+      const now = Date.now();
+      const remaining = Math.max(0, clockEnd.current - now);
+      setSkillRemainingSeconds(Math.ceil(remaining / 1000));
+      if (!remaining && now >= retryAt) refresh();
+    }, 250);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      if (examTimerRef.current) clearInterval(examTimerRef.current);
+    };
+  }, [started, mode, unlockedSkillIndex, expired, justSubmitted]);
 
   const playAutoSpeakingAudio = async (audioKey: string) => {
     const el = audioRefs.current[audioKey];
@@ -513,52 +560,68 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       await el.play();
       updateAudioState(audioKey, { playing: true, hasStarted: true });
     } catch {
-      toast.error('Trình duyệt chưa cho tự động phát audio. Bạn có thể bấm Play để nghe câu hỏi.');
+      toast.error('Trình duyệt chưa cho tự động phát audio. Bạn có thể bấm "Nghe câu hỏi".');
     }
   };
 
-  useEffect(() => {
-    if (!isSpeakingSection || isPractice || speakingIntroSeconds !== null || !activeSection?.key) return;
-    const timing = getSpeakingTiming(activeSection);
-    const phase = timing.prepSeconds > 0 ? 'prep' : 'recording';
-    const total = timing.prepSeconds > 0 ? timing.prepSeconds : timing.responseSeconds;
-    setSpeakingFlow({ sectionKey: activeSection.key, phase, remaining: total, total, autoStarted: false });
-    if (activeSpeakingAudioKey) {
-      setAutoSpeakingAudioKeys(prev => ({ ...prev, [activeSpeakingAudioKey]: true }));
-      setTimeout(() => playAutoSpeakingAudio(activeSpeakingAudioKey), 250);
+  // Bộ điều khiển Speaking duy nhất: giai đoạn, đồng hồ từng Part, bật/tắt mic và chuyển Part đều tính từ
+  // thời gian đã trôi qua của backend, nên F5 hay đổi tab không làm reset thời gian (BUG-029) và
+  // không còn 60 giây kiểm tra âm thanh bị tính vào 12 phút thi (BUG-028).
+  const speakingTick = () => {
+    const epoch = speakingEpochRef.current;
+    if (epoch === null || expired || !started || !isSpeakingSection || isPractice) return;
+    const timeline = buildSpeakingTimeline(sections);
+    if (!timeline.segments.length) return;
+    const elapsed = (Date.now() - epoch) / 1000;
+    const seg = timeline.segments.find(item => elapsed >= item.start && elapsed < item.end);
+    if (!seg) {
+      if (elapsed < timeline.total) return;
+      if (recordingQuestionRef.current) stopRecording();
+      if (!speakingDoneRef.current) {
+        speakingDoneRef.current = true;
+        pauseAllAudio();
+        toast.success('Đã hết thời gian Speaking. Bạn có thể nộp bài.');
+      }
+      setSpeakingFlow(prev => prev?.phase === 'done' ? prev : { sectionKey: timeline.segments[timeline.segments.length - 1].key, phase: 'done', remaining: 0, total: 0, autoStarted: true });
+      return;
     }
-  }, [activeSectionKey, isSpeakingSection, isPractice, speakingIntroSeconds]);
+    const remaining = Math.max(0, Math.ceil(seg.end - elapsed));
+    setSpeakingFlow(prev => prev && prev.sectionKey === seg.key && prev.phase === seg.phase && prev.remaining === remaining
+      ? prev : { sectionKey: seg.key, phase: seg.phase, remaining, total: seg.end - seg.start, autoStarted: true });
+
+    if (seg.key !== lastSpeakingKeyRef.current) {
+      const previousKey = lastSpeakingKeyRef.current;
+      lastSpeakingKeyRef.current = seg.key;
+      const section = sections.find((item: any) => item.key === seg.key);
+      const sectionStart = timeline.segments.find(item => item.key === seg.key)?.start || 0;
+      if (seg.key !== activeSectionKey) { pauseAllAudio(); setActiveSectionKey(seg.key); }
+      if (previousKey && section) toast.success(`${section.part}: hệ thống tự chuyển sang Part mới.`);
+      // Chỉ tự phát audio khi vừa vào Part, không phát lại khi F5 giữa chừng.
+      if (section && elapsed - sectionStart < 3) {
+        const audioKey = getSpeakingAudioKey(exam, section);
+        setAutoSpeakingAudioKeys(prev => ({ ...prev, [audioKey]: true }));
+        setTimeout(() => playAutoSpeakingAudio(audioKey), 400);
+      }
+    }
+
+    if (recordingQuestionRef.current && (seg.phase !== 'recording' || recordingQuestionRef.current !== seg.questionId)) {
+      stopRecording();
+      return;
+    }
+    const segId = `${seg.key}:${seg.phase}`;
+    if (seg.phase === 'recording' && !recordingQuestionRef.current && !startingMicRef.current && autoStartedSegRef.current !== segId && seg.questionId) {
+      autoStartedSegRef.current = segId;
+      void startRecording(seg.questionId);
+    }
+  };
+  speakingTickRef.current = speakingTick;
 
   useEffect(() => {
-    if (!speakingFlow || !isSpeakingSection || isPractice || speakingIntroSeconds !== null) return;
-    if (speakingFlowTimerRef.current) clearInterval(speakingFlowTimerRef.current);
-    speakingFlowTimerRef.current = setInterval(() => {
-      setSpeakingFlow(prev => {
-        if (!prev) return prev;
-        if (prev.remaining <= 1) {
-          if (prev.phase === 'prep') {
-            return { sectionKey: prev.sectionKey, phase: 'recording', remaining: activeSpeakingTiming.responseSeconds, total: activeSpeakingTiming.responseSeconds, autoStarted: false };
-          }
-          if (prev.phase === 'recording') {
-            setTimeout(() => {
-              if (recordingQuestionRef.current) stopRecording();
-              finishSpeakingSection(prev.sectionKey);
-            }, 0);
-            return { ...prev, phase: 'done', remaining: 0, autoStarted: true };
-          }
-          return prev;
-        }
-        return { ...prev, remaining: prev.remaining - 1 };
-      });
-    }, 1000);
-    return () => { if (speakingFlowTimerRef.current) clearInterval(speakingFlowTimerRef.current); };
-  }, [speakingFlow?.sectionKey, speakingFlow?.phase, isSpeakingSection, isPractice, speakingIntroSeconds, activeSpeakingTiming.responseSeconds]);
-
-  useEffect(() => {
-    if (!speakingFlow || speakingFlow.phase !== 'recording' || speakingFlow.autoStarted || !activeSpeakingQuestion?.id || isPractice || speakingIntroSeconds !== null) return;
-    setSpeakingFlow(prev => prev ? { ...prev, autoStarted: true } : prev);
-    setTimeout(() => startRecording(activeSpeakingQuestion.id), 150);
-  }, [speakingFlow?.sectionKey, speakingFlow?.phase, speakingFlow?.autoStarted, activeSpeakingQuestion?.id, isPractice, speakingIntroSeconds]);
+    if (!started || expired || !isSpeakingSection || isPractice) return;
+    speakingTickRef.current?.();
+    const timer = setInterval(() => speakingTickRef.current?.(), 250);
+    return () => clearInterval(timer);
+  }, [started, expired, isSpeakingSection, isPractice]);
 
   const setSelectedOption = (questionId: number, selectedOptionId: number) => {
     setAnswers(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || {}), questionId, selectedOptionId } }));
@@ -601,26 +664,91 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   };
   const stopMicTest = () => { if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop(); };
 
+  const stopLevelMeter = () => {
+    if (levelTimerRef.current) clearInterval(levelTimerRef.current);
+    levelTimerRef.current = null;
+    audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    setMicSilent(false);
+  };
+
+  const startLevelMeter = (stream: MediaStream) => {
+    try {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx: AudioContext = new Ctx();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const buffer = new Uint8Array(analyser.fftSize);
+      let quiet = 0;
+      audioCtxRef.current = ctx;
+      levelTimerRef.current = setInterval(() => {
+        analyser.getByteTimeDomainData(buffer);
+        let peak = 0;
+        for (const value of buffer) peak = Math.max(peak, Math.abs(value - 128));
+        quiet = peak < 2 ? quiet + 1 : 0;
+        setMicSilent(quiet >= 10); // ~5 giây hoàn toàn im lặng: micro có thể bị tắt/chặn
+      }, 500);
+    } catch { /* Không đo được mức âm thanh thì chỉ bỏ cảnh báo này. */ }
+  };
+
   const startRecording = async (questionId: number) => {
     if ((!canSubmit && !isPractice) || submitting) return;
+    if (startingMicRef.current) return;
     if (recordingQuestionRef.current && recordingQuestionRef.current !== questionId) {
       toast.error('Bạn đang ghi âm câu khác. Hãy dừng ghi âm trước.');
       return;
     }
+    if (recordingQuestionRef.current === questionId) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       toast.error('Trình duyệt không hỗ trợ ghi âm. Hãy dùng Chrome/Edge và cho phép microphone.');
+      setRecordings(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || {}), status: 'idle', error: 'Trình duyệt không hỗ trợ ghi âm' } }));
       return;
     }
+    startingMicRef.current = true;
+    // Kết nối lại giữa Part: giữ lại bản ghi đã lưu trước đó để giáo viên vẫn nghe được phần đã nói.
+    const previousUrl = answers[questionId]?.recordingUrl;
+    if (previousUrl) recoveredUrlsRef.current[questionId] = [...(recoveredUrlsRef.current[questionId] || []), previousUrl];
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // echoCancellation/noiseSuppression giảm việc audio câu hỏi phát ra loa lọt vào bản ghi của học viên.
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       streamRef.current = stream;
       chunksRef.current = [];
       recordingQuestionRef.current = questionId;
       recordingStartedAtRef.current = Date.now();
+      const session = Date.now();
+      recordingSessionRef.current = session;
+      const startedAttempt = attemptId.current || 0;
+      let seq = 0;
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
       const recorder = new MediaRecorder(stream, { mimeType });
       recorderRef.current = recorder;
-      recorder.ondataavailable = event => { if (event.data && event.data.size > 0) chunksRef.current.push(event.data); };
+      recorder.ondataavailable = event => {
+        if (!event.data || event.data.size === 0) return;
+        chunksRef.current.push(event.data);
+        // Lưu dần từng đoạn 2 giây vào IndexedDB để không mất bài khi F5/đóng tab/treo máy (BUG-030).
+        if (mode === 'mock' && startedAttempt) void saveChunk(startedAttempt, questionId, session, seq++, event.data, recorder.mimeType || 'audio/webm');
+      };
+      // Chỉ báo "đang ghi âm" khi MediaRecorder thực sự chạy (BUG-031).
+      recorder.onstart = () => {
+        toast.success('Bắt đầu ghi âm. Bạn hãy nói rõ ràng vào micro.');
+        setRecordings(prev => ({ ...prev, [questionId]: { status: 'recording', durationSeconds: 0 } }));
+        recordingTimerRef.current = setInterval(() => {
+          const seconds = Math.max(0, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
+          setRecordings(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || { status: 'recording' }), status: 'recording', durationSeconds: seconds } }));
+        }, 500);
+        startLevelMeter(stream);
+      };
+      recorder.onerror = () => {
+        toast.error('Microphone gặp lỗi khi ghi âm. Hãy bấm "Kết nối lại micro".');
+        if (recorder.state !== 'inactive') recorder.stop();
+      };
+      stream.getAudioTracks().forEach(track => {
+        track.onended = () => {
+          toast.error('Microphone đã bị ngắt. Hãy cắm lại và bấm "Kết nối lại micro".');
+          if (recorder.state !== 'inactive') recorder.stop();
+        };
+      });
       recorder.onstop = () => {
         const durationSeconds = Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
@@ -629,109 +757,217 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
         const url = URL.createObjectURL(blob);
         setRecordings(prev => ({ ...prev, [questionId]: { status: 'ready', blob, url, durationSeconds } }));
         setAnswers(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || {}), questionId, durationSeconds, metadata: { ...(prev[questionId]?.metadata || {}), answerType: 'audio', mimeType: blob.type } } }));
+        if (mode === 'mock') persistAudio(questionId, blob, durationSeconds)
+          .then(() => { if (startedAttempt) void clearChunks(startedAttempt, questionId, session); })
+          .catch(() => { toast.error('Chưa lưu được ghi âm. Bản ghi vẫn được giữ tạm, hệ thống sẽ tự thử lại khi có mạng.'); });
         recordingQuestionRef.current = null;
         recorderRef.current = null;
         if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
         recordingTimerRef.current = null;
+        stopLevelMeter();
         stopCurrentStream();
       };
-      recorder.start();
-      toast.success('Bắt đầu ghi âm. Bạn hãy nói rõ ràng vào micro.');
-      setRecordings(prev => ({ ...prev, [questionId]: { status: 'recording', durationSeconds: 0 } }));
-      recordingTimerRef.current = setInterval(() => {
-        const seconds = Math.max(0, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
-        setRecordings(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || { status: 'recording' }), status: 'recording', durationSeconds: seconds } }));
-      }, 500);
+      recorder.start(2000);
     } catch (err: any) {
       stopCurrentStream();
       recordingQuestionRef.current = null;
-      toast.error('Không thể mở microphone. Vui lòng cấp quyền ghi âm cho trình duyệt.');
-      setRecordings(prev => ({ ...prev, [questionId]: { status: 'idle', error: err?.message || 'Microphone error' } }));
+      toast.error('Không thể mở microphone. Vui lòng cấp quyền ghi âm rồi bấm "Kết nối lại micro".');
+      setRecordings(prev => ({ ...prev, [questionId]: { ...(prev[questionId] || {}), status: 'idle', error: err?.message || 'Microphone error' } }));
+    } finally {
+      startingMicRef.current = false;
     }
   };
   const stopRecording = () => { if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop(); };
-  const resetRecording = (questionId: number) => {
+  const persistAudio = (questionId: number, blob: Blob, durationSeconds = 0) => {
+    const active = audioPending.current.get(questionId);
+    if (active) return active;
+    const task = (async () => {
+      setRecordings(prev => ({ ...prev, [questionId]: { ...prev[questionId], status: 'uploading' } }));
+      try {
+        if (!blob.size) throw new Error('Bản ghi rỗng, hãy ghi lại');
+        let url = uploaded.current.get(blob);
+        if (!url) {
+          const res = await mockExamsApi.uploadRecording(studentRow.id, blob);
+          if (!res.data?.url) throw new Error('Không nhận được đường dẫn bản ghi');
+          url = String(res.data.url);
+          uploaded.current.set(blob, url);
+        }
+        const previousRecordingUrls = recoveredUrlsRef.current[questionId]?.filter(item => item !== url);
+        const answer = { questionId, attemptId: attemptId.current, recordingUrl: url, durationSeconds, metadata: { answerType: 'audio', mimeType: blob.type, ...(previousRecordingUrls?.length ? { previousRecordingUrls } : {}) } };
+        const saved = await mockExamsApi.saveAnswer(studentRow.id, answer);
+        if (saved.data?.recording_url !== url) throw new Error('Chưa lưu được bản ghi');
+        audioDrafts.current.set(questionId, answer);
+        setAnswers(prev => ({ ...prev, [questionId]: answer }));
+        setRecordings(prev => ({ ...prev, [questionId]: { ...prev[questionId], status: 'ready', error: undefined } }));
+        return answer;
+      } catch (err) {
+        setRecordings(prev => ({ ...prev, [questionId]: { ...prev[questionId], status: 'ready', error: 'Chưa lưu' } }));
+        throw err;
+      }
+    })().finally(() => audioPending.current.delete(questionId));
+    audioPending.current.set(questionId, task);
+    return task;
+  };
+
+  const retryRecording = (questionId: number) => {
+    const rec = recordings[questionId];
+    if (rec?.blob) persistAudio(questionId, rec.blob, rec.durationSeconds)
+      .catch(() => toast.error('Vẫn chưa lưu được ghi âm.'));
+  };
+
+  // Khôi phục các bản ghi dở dang (F5, đóng tab, treo máy) từ IndexedDB khi vào lại bài thi (BUG-030).
+  const recoveredAttemptRef = useRef(0);
+  useEffect(() => {
+    if (mode !== 'mock' || !started || !studentRow?.id || !attemptId.current || recoveredAttemptRef.current === attemptId.current) return;
+    const attempt = attemptId.current;
+    recoveredAttemptRef.current = attempt;
+    const speakingQuestions = questions.filter((q: any) => isSpeakingQuestion(q) && (!isVstep || isPrimarySpeakingQuestion(q, questions)));
+    void (async () => {
+      for (const q of speakingQuestions) {
+        const orphans = (await loadChunks(attempt, q.id)).filter(item => item.session !== recordingSessionRef.current);
+        for (const orphan of orphans) {
+          if (orphan.blob.size < 2000) { void clearChunks(attempt, q.id, orphan.session); continue; }
+          try {
+            const res = await mockExamsApi.uploadRecording(studentRow.id, orphan.blob);
+            const url = String(res.data?.url || '');
+            if (!url) throw new Error();
+            recoveredUrlsRef.current[q.id] = [...(recoveredUrlsRef.current[q.id] || []), url];
+            await clearChunks(attempt, q.id, orphan.session);
+            const hasCurrent = recordingQuestionRef.current === q.id || !!recordingsRef.current[q.id]?.blob;
+            if (!hasCurrent) {
+              uploaded.current.set(orphan.blob, url);
+              const durationSeconds = orphan.chunks * 2;
+              setRecordings(prev => ({ ...prev, [q.id]: { status: 'ready', blob: orphan.blob, url: URL.createObjectURL(orphan.blob), durationSeconds } }));
+              await persistAudio(q.id, orphan.blob, durationSeconds);
+            }
+            toast.success(`Đã khôi phục bản ghi ${getPartLabel(q.part)} chưa kịp lưu trước khi bạn thoát.`);
+          } catch { /* Giữ nguyên trong IndexedDB, lần vào sau sẽ thử lại. */ }
+        }
+      }
+    })();
+  }, [started, studentRow?.id, mode]);
+
+  // Tự thử lưu lại bản ghi bị lỗi khi có mạng trở lại.
+  useEffect(() => {
+    if (mode !== 'mock' || !studentRow?.id) return;
+    const retryAll = () => {
+      Object.entries(recordingsRef.current).forEach(([id, rec]) => {
+        if (rec.blob && rec.error && !audioPending.current.has(Number(id)) && !submittedRef.current) {
+          persistAudio(Number(id), rec.blob, rec.durationSeconds).catch(() => {});
+        }
+      });
+    };
+    const timer = setInterval(retryAll, 10000);
+    window.addEventListener('online', retryAll);
+    return () => { clearInterval(timer); window.removeEventListener('online', retryAll); };
+  }, [mode, studentRow?.id]);
+
+  const resetRecording = async (questionId: number) => {
+    if (mode === 'mock') {
+      try {
+        const result = await mockExamsApi.saveAnswer(studentRow.id, { questionId, clearRecording: true, attemptId: attemptId.current });
+        if (!result.data || result.data.recording_url != null) throw new Error();
+      } catch { toast.error('Chưa xoá được bản ghi. Vui lòng thử lại.'); return; }
+    }
+    audioDrafts.current.delete(questionId);
     const oldUrl = recordings[questionId]?.url;
     if (oldUrl) URL.revokeObjectURL(oldUrl);
     setRecordings(prev => { const next = { ...prev }; delete next[questionId]; return next; });
     setAnswers(prev => { const next = { ...prev }; delete next[questionId]; return next; });
   };
 
+  const saveDraft = () => {
+    const items = Object.values(answers).filter((a: any) => a?.questionId &&
+      (a.selectedOptionId || typeof a.answerText === 'string') &&
+      !a.recordingUrl && !questions.some((q: any) => Number(q.id) === Number(a.questionId) && isSpeakingQuestion(q)));
+    const signature = JSON.stringify(items);
+    const task = draftQueue.current.then(async () => {
+      if (!items.length || lastAutoSaveRef.current === signature || submittedRef.current) return;
+      const result = await mockExamsApi.saveAnswers(studentRow.id, items.map((a: any) => ({ ...a, attemptId: attemptId.current })));
+      if (result.data?.saved !== items.length) throw new Error('Chưa lưu đủ đáp án');
+      lastAutoSaveRef.current = signature;
+    });
+    draftQueue.current = task.catch(() => {});
+    return task;
+  };
+
   useEffect(() => {
     if (mode !== 'mock' || !started || !studentRow?.id || submitting) return;
-    const savable = Object.values(answers).filter((a: any) => a?.questionId && (a.selectedOptionId || a.answerText));
-    const signature = JSON.stringify(savable.map((a: any) => ({ q: a.questionId, o: a.selectedOptionId || null, t: a.answerText || '', wc: a.wordCount || 0 })));
-    if (!savable.length || signature === lastAutoSaveRef.current) return;
-    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-    autoSaveTimerRef.current = setTimeout(async () => {
-      try {
-        const latest = Object.values(answers).filter((a: any) => a?.questionId && (a.selectedOptionId || a.answerText));
-        if (!latest.length) return;
-        await mockExamsApi.saveAnswers(studentRow.id, latest as object[]);
-        lastAutoSaveRef.current = JSON.stringify(latest.map((a: any) => ({ q: a.questionId, o: a.selectedOptionId || null, t: a.answerText || '', wc: a.wordCount || 0 })));
-      } catch (err: any) {
-        toast.error(err.response?.data?.message || 'Tự động lưu đáp án chưa thành công');
-      }
+    autoSaveTimerRef.current = setTimeout(() => {
+      saveDraft().catch(() => toast.error('Tự động lưu đáp án chưa thành công'));
     }, 700);
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
   }, [answers, mode, started, studentRow?.id, submitting]);
 
-  const handleExit = () => {
-    pauseAllAudio();
-    if (window.confirm('Bạn có chắc muốn rời khỏi bài thi? Bài làm hiện tại đã được tự động lưu tạm.')) {
-      goToMockExamsList();
-    }
-  };
-
   const buildPayload = async () => {
-    if (!studentRow?.id) throw new Error('Không tìm thấy phiếu thi của bạn');
-    const payload: any[] = [];
-    const speakingQuestions = isVstep
-      ? questions.filter((q: any) => isSpeakingQuestion(q) && isPrimarySpeakingQuestion(q, questions))
-      : questions.filter((q: any) => isSpeakingQuestion(q));
-    for (const q of speakingQuestions) {
+    const payload = Object.values(answers).filter((a: any) => a?.questionId &&
+      !questions.some((q: any) => Number(q.id) === Number(a.questionId) && isSpeakingQuestion(q)));
+    for (const q of questions) {
+      if (!isSpeakingQuestion(q) || (isVstep && !isPrimarySpeakingQuestion(q, questions))) continue;
       const rec = recordings[q.id];
-      if (!rec?.blob) continue;
-      setRecordings(prev => ({ ...prev, [q.id]: { ...prev[q.id], status: 'uploading' } }));
-      const res = await mockExamsApi.uploadRecording(studentRow.id, rec.blob);
-      payload.push({
-        questionId: q.id,
-        recordingUrl: res.data.url,
-        durationSeconds: rec.durationSeconds || answers[q.id]?.durationSeconds || 0,
-        metadata: { ...(answers[q.id]?.metadata || {}), answerType: 'audio', mimeType: rec.blob.type, originalName: res.data.originalName },
-      });
-      setRecordings(prev => ({ ...prev, [q.id]: { ...prev[q.id], status: 'ready' } }));
+      const saved = audioDrafts.current.get(q.id) || answers[q.id];
+      if (rec?.blob && (rec.error || !saved?.recordingUrl || uploaded.current.get(rec.blob) !== saved.recordingUrl)) {
+        payload.push(await persistAudio(q.id, rec.blob, rec.durationSeconds));
+      } else if (saved?.recordingUrl) payload.push(saved);
     }
-    Object.values(answers).forEach((a: any) => {
-      if (!a?.questionId) return;
-      const question = questions.find((q: any) => q.id === a.questionId);
-      if (question && isSpeakingQuestion(question)) return;
-      payload.push(a);
-    });
     return payload;
   };
 
-  const submit = async () => {
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (mode === 'mock' && !submittedRef.current && (recordingQuestionRef.current ||
+          audioPending.current.size || Object.values(recordingsRef.current).some(rec => rec.error))) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [mode]);
+
+  const handleExit = async () => {
+    if (recordingQuestionRef.current) return toast.error('Hãy dừng ghi âm trước khi thoát.');
+    if (submitting || !window.confirm(isPractice ? 'Bạn muốn rời bài luyện?' : 'Bạn muốn rời bài thi? Thời gian vẫn tiếp tục chạy khi bạn thoát.')) return;
+    pauseAllAudio();
+    if (mode === 'mock' && started && canSubmit) {
+      setSubmitting(true);
+      try { await saveDraft(); await buildPayload(); }
+      catch { toast.error('Chưa lưu đủ bài, vui lòng thử lại trước khi thoát.'); return; }
+      finally { setSubmitting(false); }
+    }
+    goToMockExamsList();
+  };
+
+  // auto = true: hết giờ thì tự nộp, không hỏi xác nhận và vẫn nộp dù chưa trả lời câu nào.
+  const submit = async (auto = false) => {
+    if (submitting || submittedRef.current) return;
     if (!studentRow?.id) return toast.error('Không tìm thấy phiếu thi của bạn');
     if (!canSubmit) return toast.error('Kỳ thi chưa mở hoặc bạn không thể nộp bài');
-    if (recordingQuestionRef.current) return toast.error('Bạn đang ghi âm. Hãy dừng ghi âm trước khi nộp bài.');
-    const missing = answerableQuestions.filter((q: any) => !answeredIds.has(Number(q.id))).length;
-    const okMissing = missing ? window.confirm(`Bạn còn ${missing} câu/bài chưa hoàn thành. Bạn vẫn muốn nộp bài?`) : true;
-    if (!okMissing) return;
-    const ok = window.confirm('Bạn chắc chắn muốn nộp bài? Sau khi nộp, hệ thống sẽ ghi nhận lần làm bài này.');
-    if (!ok) return;
+    if (recordingQuestionRef.current) {
+      if (!auto) return toast.error('Bạn đang ghi âm. Hãy dừng ghi âm trước khi nộp bài.');
+      stopRecording();
+    }
+    if (!auto) {
+      const missing = answerableQuestions.filter((q: any) => !answeredIds.has(Number(q.id))).length;
+      const okMissing = missing ? window.confirm(`Bạn còn ${missing} câu/bài chưa hoàn thành. Bạn vẫn muốn nộp bài?`) : true;
+      if (!okMissing) return;
+      const ok = window.confirm('Bạn chắc chắn muốn nộp bài? Sau khi nộp, hệ thống sẽ ghi nhận lần làm bài này.');
+      if (!ok) return;
+    }
     pauseAllAudio();
     setSubmitting(true);
     try {
+      await draftQueue.current;
       const payload = await buildPayload();
-      if (!payload.length) {
+      if (!payload.length && !auto) {
         toast.error('Bạn chưa chọn/nhập/ghi âm câu trả lời nào');
         return;
       }
-      await mockExamsApi.submit(studentRow.id, payload);
+      await mockExamsApi.submit(studentRow.id, payload.map((a: any) => ({ ...a, attemptId: attemptId.current })));
       submittedRef.current = true;
+      try { if (attemptId.current) localStorage.removeItem(positionKey(attemptId.current)); } catch { /* optional */ }
       setJustSubmitted(true);
-      toast.success('Nộp bài thi thành công!');
+      toast.success(auto ? 'Đã hết giờ, hệ thống đã tự động nộp bài.' : 'Nộp bài thi thành công!');
     } catch (err: any) {
       toast.error(err.response?.data?.message || err.message || 'Không nộp được bài');
     } finally {
@@ -739,6 +975,25 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     }
   };
 
+
+  // Hết giờ → tự động nộp bài. Backend chỉ cho lưu thêm trong 15 giây sau hạn nên phải nộp ngay.
+  const submitRef = useRef<(auto?: boolean) => Promise<unknown>>();
+  submitRef.current = submit;
+  const autoSubmitTriesRef = useRef(0);
+  useEffect(() => {
+    if (mode !== 'mock' || !expired || !started || justSubmitted || submittedRef.current || !canSubmit) return;
+    const expiredAt = Date.now();
+    if (recordingQuestionRef.current) stopRecording();
+    const timer = setInterval(() => {
+      if (submittedRef.current || autoSubmitTriesRef.current >= 6) { clearInterval(timer); return; }
+      // Chờ bản ghi cuối dừng và tải lên xong (tối đa 8 giây) rồi mới nộp.
+      const waiting = recordingQuestionRef.current || startingMicRef.current || audioPending.current.size > 0;
+      if (waiting && Date.now() - expiredAt < 8000) return;
+      autoSubmitTriesRef.current++;
+      void submitRef.current?.(true);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [mode, expired, started, justSubmitted, canSubmit]);
 
   const renderSpeakingFlow = () => {
     const q = activeSpeakingQuestion;
@@ -749,12 +1004,18 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     const phase = speakingFlow?.phase || (activeSpeakingTiming.prepSeconds > 0 ? 'prep' : 'recording');
     const groupContent = getGroupContent(q);
     const questionTexts = activeSection.questions.map((item: any) => item.question_text || item.topic).filter(Boolean);
-    const phaseTitle = phase === 'prep' ? 'THỜI GIAN CHUẨN BỊ' : phase === 'recording' ? 'BÀI NÓI ĐANG ĐƯỢC THU ÂM TRỰC TIẾP' : 'ĐÃ HOÀN THÀNH CÂU HỎI';
+    const micLive = rec.status === 'recording';
+    const micProblem = phase === 'recording' && !micLive && rec.status !== 'uploading';
+    const phaseTitle = phase === 'prep' ? 'THỜI GIAN CHUẨN BỊ'
+      : phase === 'recording' ? (micLive ? (micSilent ? 'ĐANG GHI ÂM - CHƯA NHẬN ĐƯỢC TIẾNG' : 'BÀI NÓI ĐANG ĐƯỢC THU ÂM TRỰC TIẾP') : 'CHƯA THU ĐƯỢC ÂM THANH')
+      : 'ĐÃ HOÀN THÀNH CÂU HỎI';
     const phaseNote = phase === 'prep'
-      ? 'Mic đang tắt. Audio câu hỏi có thể phát song song với thời gian chuẩn bị; bạn có thể bấm dừng/phát lại audio hướng dẫn.'
+      ? 'Mic đang tắt. Bạn dùng thời gian này để chuẩn bị ý; hệ thống tự bật ghi âm khi hết giờ chuẩn bị.'
       : phase === 'recording'
-        ? 'Vui lòng để ý sóng âm để điều chỉnh micro thu âm.'
-        : 'Hệ thống sẽ tự chuyển sang câu hỏi tiếp theo hoặc bạn có thể nộp bài nếu đã hết Speaking.';
+        ? (micLive
+          ? (micSilent ? 'Hệ thống chưa nghe thấy tiếng từ micro. Hãy kiểm tra micro đã bật/không bị tắt tiếng.' : 'Vui lòng để ý sóng âm để điều chỉnh micro thu âm.')
+          : 'Microphone chưa hoạt động. Hãy kiểm tra quyền micro rồi bấm "Kết nối lại micro". Đồng hồ thi vẫn chạy.')
+        : 'Phần Speaking đã kết thúc. Bạn có thể nộp bài.';
 
     return (
       <section className="speaking-flow-layout">
@@ -763,7 +1024,6 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
           {activeSpeakingAudioUrl && (
             <div className="speaking-audio-card">
               <audio
-                controls
                 src={activeSpeakingAudioUrl}
                 autoPlay={!!autoSpeakingAudioKeys[activeSpeakingAudioKey]}
                 onLoadedMetadata={e => updateAudioState(activeSpeakingAudioKey, { duration: e.currentTarget.duration || 0 })}
@@ -773,26 +1033,31 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
                 onEnded={e => updateAudioState(activeSpeakingAudioKey, { playing: false, ended: true, currentTime: e.currentTarget.duration || audioState.currentTime })}
                 ref={el => registerAudio(activeSpeakingAudioKey, el)}
               />
+              {!audioState.hasStarted && !audioState.playing && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => playAutoSpeakingAudio(activeSpeakingAudioKey)}><Play size={13} /> Nghe câu hỏi</button>
+              )}
               <span>{formatSeconds(audioState.currentTime)} / {formatSeconds(audioState.duration)}</span>
             </div>
           )}
-          <p className="speaking-note-red">* Vui lòng bấm Play nếu tệp âm thanh câu hỏi không tự động chạy. Bạn có thể dừng/phát audio câu hỏi trong thời gian chuẩn bị. *</p>
+          <p className="speaking-note-red">* Audio câu hỏi tự động phát một lần, không thể tạm dừng hoặc tua. Chỉ bấm "Nghe câu hỏi" nếu trình duyệt chưa tự phát. *</p>
           {groupContent && <div className="speaking-content-block">{groupContent}</div>}
           {q.image_url && <img src={q.image_url} alt="speaking prompt" className="exam-question-image" />}
           <div className="speaking-question-list">
             {questionTexts.length ? questionTexts.map((text: string, index: number) => <p key={index}>{text}</p>) : <p>{q.question_text || 'Nội dung câu hỏi Speaking'}</p>}
           </div>
         </div>
-        <aside className={`speaking-status-panel ${phase === 'recording' ? 'recording' : phase === 'prep' ? 'preparing' : 'done'}`}>
-          <div className={`wave ${phase === 'recording' ? 'recording' : ''}`}><span /><span /><span /><span /><span /><span /><span /></div>
+        <aside className={`speaking-status-panel ${phase === 'recording' && micLive ? 'recording' : phase === 'done' ? 'done' : 'preparing'}`}>
+          <div className={`wave ${phase === 'recording' && micLive ? 'recording' : ''}`}><span /><span /><span /><span /><span /><span /><span /></div>
           <h2>{phaseTitle}</h2>
           <div className="speaking-big-timer">{formatSeconds(speakingFlow?.remaining ?? activeSpeakingTiming.responseSeconds)}</div>
           <p>{phaseNote}</p>
           <Badge variant={rec.status === 'recording' ? 'red' : rec.status === 'ready' ? 'green' : 'gray'}>
-            {rec.status === 'recording' ? `Đang ghi âm ${formatSeconds(rec.durationSeconds)}` : rec.status === 'ready' ? `Đã ghi âm ${formatSeconds(rec.durationSeconds)}` : phase === 'prep' ? 'Mic đang tắt' : 'Chưa có bản ghi'}
+            {rec.status === 'recording' ? `Đang ghi âm ${formatSeconds(rec.durationSeconds)}` : rec.status === 'uploading' ? 'Đang lưu bản ghi…' : rec.error ? rec.error : rec.status === 'ready' ? `Đã ghi âm ${formatSeconds(rec.durationSeconds)}` : phase === 'prep' ? 'Mic đang tắt' : phase === 'recording' ? 'Đang kết nối micro…' : 'Chưa có bản ghi'}
           </Badge>
+          {micProblem && <div className="exam-actions-row"><button type="button" className="btn btn-primary btn-sm" onClick={() => startRecording(q.id)}><Mic size={13} /> Kết nối lại micro</button></div>}
           {isPractice && <div className="exam-actions-row"><button className="btn btn-primary btn-sm" onClick={() => startRecording(q.id)}><Mic size={13}/> Bắt đầu ghi âm</button></div>}
-          {(rec.url || answers[q.id]?.recordingUrl) && <SecureAudio src={rec.url || answers[q.id]?.recordingUrl} />}
+           {rec.error && rec.blob && <button type="button" className="btn btn-secondary" disabled={submitting || rec.status === 'uploading'} onClick={() => retryRecording(q.id)}>Thử lưu lại</button>}
+            {(rec.url || answers[q.id]?.recordingUrl) && <SecureAudio src={rec.url || answers[q.id]?.recordingUrl} />}
         </aside>
       </section>
     );
@@ -835,7 +1100,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
             <div className={`wave ${rec.status === 'recording' ? 'recording' : ''}`}><span /><span /><span /><span /><span /><span /><span /></div>
             <div className="exam-actions-row">
               <Badge variant={rec.status === 'recording' ? 'red' : rec.status === 'ready' ? 'green' : 'gray'}>
-                {rec.status === 'recording' ? `Đang ghi âm ${formatSeconds(rec.durationSeconds)}` : rec.status === 'uploading' ? 'Đang upload...' : rec.status === 'ready' ? `Đã ghi âm ${formatSeconds(rec.durationSeconds)}` : 'Chưa ghi âm'}
+                {rec.status === 'recording' ? `Đang ghi âm ${formatSeconds(rec.durationSeconds)}` : rec.status === 'uploading' ? 'Đang upload...' : rec.error ? rec.error : rec.status === 'ready' ? `Đã ghi âm ${formatSeconds(rec.durationSeconds)}` : 'Chưa ghi âm'}
               </Badge>
               {rec.status !== 'recording' ? (
                 <button className="btn btn-primary btn-sm" type="button" onClick={() => startRecording(q.id)} disabled={(!canSubmit && !isPractice) || submitting || rec.status === 'uploading'}>
@@ -846,6 +1111,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               )}
               {rec.status === 'ready' && <button className="btn btn-secondary btn-sm" type="button" onClick={() => resetRecording(q.id)} disabled={submitting}><RotateCcw size={13} /> Xoá bản ghi</button>}
             </div>
+             {rec.error && rec.blob && <button type="button" className="btn btn-secondary" disabled={submitting || rec.status === 'uploading'} onClick={() => retryRecording(q.id)}>Thử lưu lại</button>}
             {(rec.url || answers[q.id]?.recordingUrl) && <div className="exam-normal-audio"><SecureAudio src={rec.url || answers[q.id]?.recordingUrl} /></div>}
             {rec.error && <div className="text-danger-small">{rec.error}</div>}
           </div>
@@ -989,6 +1255,14 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     );
   }
 
+  if (resumeId && !started) {
+    if (!resumeFailed) return <Loading />;
+    return <div role="alert">Chưa thể mở lại lượt thi.
+      <button className="btn btn-primary" onClick={() => setResumeFailed(false)}>Thử lại</button>
+      <button className="btn btn-secondary" onClick={goToMockExamsList}>Quay lại</button>
+    </div>;
+  }
+
   if (mode === 'mock' && !started) {
     return (
       <div className="vstep-exam-page">
@@ -1037,7 +1311,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               <div className="exam-start-grid">
                 <div><b>Listening</b><span>3 part, mỗi part 1 audio. Được đọc câu hỏi trước rồi tự bấm Play. Không dừng/tua trong thi thử.</span></div>
                 <div><b>Reading</b><span>4 part, mỗi part 1 bài đọc và 10 câu. Được chuyển qua lại giữa các part Reading.</span></div>
-                <div><b>Writing & Speaking</b><span>Writing có đếm từ. Speaking có 60 giây kiểm tra/chuẩn bị trước khi ghi âm.</span></div>
+                <div><b>Writing & Speaking</b><span>Writing có đếm từ. Speaking gồm 3 Part, tổng 12 phút, tự động chuyển Part và tự động ghi âm (không có thêm thời gian kiểm tra riêng).</span></div>
               </div>
               {exam.status !== 'active' && <div className="alert alert-warning">Kỳ thi chưa ở trạng thái đang mở.</div>}
               <button className="btn btn-primary" onClick={startExam} disabled={!canSubmit}><Play size={15} /> Nhận đề</button>
@@ -1059,18 +1333,20 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
           <button className="btn btn-secondary btn-sm" onClick={handleExit}><ArrowLeft size={12} /> {isPractice ? 'Thoát luyện thi' : 'Thoát'}</button>
           <b>{studentRow?.full_name || 'Học viên'}</b>
         </div>
-        <div className="exam-timer">{isPractice ? 'Luyện thi' : isSpeakingSection && speakingFlow ? formatSeconds(speakingFlow.remaining) : formatSeconds(skillRemainingSeconds ?? getSkillSeconds(activeSkill))}</div>
+        <div className="exam-timer">{isPractice ? 'Luyện thi' : formatSeconds(skillRemainingSeconds ?? getSkillSeconds(activeSkill))}</div>
         <div className="exam-top-right">
           {/* #18: answeredCount/answerableQuestions.length for correct denominator */}
           <span>Đã trả lời: {answeredCount}/{answerableQuestions.length}</span>
-          {!isPractice && <button className="btn btn-primary" onClick={submit} disabled={!canSubmit || submitting}><Send size={14} /> {submitting ? 'Đang nộp...' : 'Nộp bài'}</button>}
+          {!isPractice && <button className="btn btn-primary" onClick={() => submit()} disabled={!canSubmit || submitting}><Send size={14} /> {submitting ? 'Đang nộp...' : 'Nộp bài'}</button>}
         </div>
       </div>
 
       {exam.status !== 'active' && !isPractice && <div className="alert alert-warning exam-alert">Kỳ thi chưa ở trạng thái đang mở, bạn chỉ có thể xem thông tin.</div>}
 
       <main className="exam-shell">
-        {!activeSection ? <EmptyState message="Bộ đề chưa có câu hỏi" /> : (
+        {expired ? <div role="alert">{submitting || autoSubmitTriesRef.current < 6 ? 'Đã hết thời gian làm bài. Hệ thống đang tự động nộp bài, vui lòng không đóng trang…' : 'Đã hết thời gian làm bài nhưng chưa nộp tự động được. Hãy kiểm tra mạng và bấm "Nộp bài".'}</div> :
+          skillRemainingSeconds === 0 && !isPractice ? <div role="status">Đang đồng bộ thời gian thi…</div> :
+          !activeSection ? <EmptyState message="Bộ đề chưa có câu hỏi" /> : (
           <>
             <div className="exam-section-title">
               <Badge variant={activeSkill === 'Listening' ? 'blue' : activeSkill === 'Reading' ? 'green' : activeSkill === 'Speaking' ? 'purple' : 'orange'}>{activeSkill}</Badge>
@@ -1093,14 +1369,6 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
                 <div className="vstep-listening-questions">
                   {activeSection.questions.map((q: any, index: number) => renderQuestion(q, index, true, true))}
                 </div>
-              </div>
-            ) : activeSkill === 'Speaking' && speakingIntroSeconds !== null && !isPractice ? (
-              <div className="speaking-intro-card">
-                <Mic size={48} />
-                <h2>Kiểm tra âm thanh trước phần Speaking</h2>
-                <p>Hệ thống sẽ hiển thị câu hỏi sau <b>{speakingIntroSeconds} giây</b>. Chỉ nói khi có thông báo bắt đầu ghi âm.</p>
-                <div className="wave recording"><span /><span /><span /><span /><span /><span /><span /></div>
-                <button className="btn btn-primary" onClick={() => setSpeakingIntroSeconds(null)}>Tôi đã sẵn sàng</button>
               </div>
             ) : isSpeakingSection && !isPractice ? (
               renderSpeakingFlow()
@@ -1129,7 +1397,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
           if (!skillSections.length) return null;
           const skillIndex = getSkillIndex(skill);
           const disabledSkill = mode === 'mock' && isVstep && skillIndex < unlockedSkillIndex;
-          const futureSkill = mode === 'mock' && isVstep && skillIndex > unlockedSkillIndex + 1;
+          const futureSkill = mode === 'mock' && isVstep && skillIndex > unlockedSkillIndex && skillIndex !== nextIndex;
           return <div key={skill} className={`exam-skill-group ${disabledSkill ? 'locked' : ''}`}>
             {skillSections.map((section: any, sectionIndex: number) => {
               const speakingManualLocked = mode === 'mock' && isVstep && skill === 'Speaking' && (activeSkill === 'Speaking' ? section.key !== activeSectionKey : sectionIndex > 0);
@@ -1138,14 +1406,14 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
                 type="button"
                 className={`exam-part-btn ${section.key === activeSectionKey ? 'active' : ''}`}
                 onClick={() => switchSection(section.key)}
-                disabled={futureSkill || disabledSkill || speakingManualLocked}
+                disabled={expired || futureSkill || disabledSkill || speakingManualLocked}
                 title={speakingManualLocked ? 'Speaking sẽ tự động chuyển Part khi hết thời gian' : undefined}
               >{section.part.replace(`${skill} `, '')}</button>;
             })}
             <span className="exam-skill-label">{skill} - {isVstep && VSTEP_DEFAULT_SKILL_SECONDS[skill] ? Math.round(VSTEP_DEFAULT_SKILL_SECONDS[skill] / 60) : skillSections.reduce((sum: number, s: any) => sum + s.questions.length, 0)}</span>
           </div>;
         })}
-        {!isPractice && <button className="btn btn-primary" onClick={submit} disabled={!canSubmit || submitting}><Send size={14} /> Nộp bài</button>}
+        {!isPractice && <button className="btn btn-primary" onClick={() => submit()} disabled={!canSubmit || submitting}><Send size={14} /> Nộp bài</button>}
       </nav>
     </div>
   );

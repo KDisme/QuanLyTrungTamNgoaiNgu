@@ -85,8 +85,8 @@ function TopClassesChart({ data }: { data: any[] | undefined }) {
   );
 }
 
-function NeedsAttentionPanel({ items }: { items: { label: string; value: number; icon: any }[] }) {
-  const visible = items.filter((item) => item.value > 0);
+function NeedsAttentionPanel({ items }: { items: { label: string; value: number | null; icon: any }[] }) {
+  const visible = items.filter((item) => item.value == null || item.value > 0);
   return (
     <div className="card">
       <h3>Cần xử lý</h3>
@@ -104,7 +104,7 @@ function NeedsAttentionPanel({ items }: { items: { label: string; value: number;
             <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', border: '1px solid var(--gray-200)', borderRadius: 12, background: '#fff7ed' }}>
               <item.icon size={20} color="#f97316" />
               <div>
-                <div style={{ fontWeight: 800, fontSize: 20 }}>{item.value}</div>
+                <div style={{ fontWeight: 800, fontSize: 20 }}>{item.value ?? <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.location.reload()}>Thử tải lại</button>}</div>
                 <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{item.label}</div>
               </div>
             </div>
@@ -139,8 +139,8 @@ export default function AdminDashboard({ stats, upcoming, base }: any) {
         <TopClassesChart data={stats?.topClasses} />
         <NeedsAttentionPanel
           items={[
-            { label: 'Bài tập chờ chấm', value: stats?.pendingHomeworkGrading ?? 0, icon: ClipboardList },
-            { label: 'Bài thi thử chờ chấm', value: stats?.pendingMockExamGrading ?? 0, icon: BadgeCheck },
+            { label: 'Bài tập chờ chấm', value: stats?.pendingHomeworkGrading ?? null, icon: ClipboardList },
+            { label: 'Bài thi thử chờ chấm', value: stats?.pendingMockExamGrading ?? null, icon: BadgeCheck },
           ]}
         />
       </div>

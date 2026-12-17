@@ -7,7 +7,7 @@ import { useAuth } from '../../hooks/useAuth';
 
 const isVstepExam = (exam: any) => exam?.exam_type === 'VSTEP' || String(exam?.format_code || '').toUpperCase().startsWith('VSTEP');
 
-const roundToHalf = (value: number) => Math.round(Number(value || 0) * 2) / 2;
+import { reviewPreview } from './reviewPreview';
 
 const isManualQuestion = (q: any) => {
   const type = String(q.question_type || q.questionType || '').toLowerCase();
@@ -254,39 +254,45 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
 function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; student: any; onClose: () => void; onSuccess: () => void }) {
   const questions = useMemo(() => (detail?.questions || []).filter(isManualQuestion), [detail]);
   const answersByQuestion = useMemo(() => new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a])), [student]);
-  const aiGradingsByQuestion = useMemo(() => new Map<number, any>((student?.ai_gradings || []).map((a: any) => [Number(a.question_id), a])), [student]);
-  const [scores, setScores] = useState<Record<number, number>>({});
+  const aiGradingsByQuestion = useMemo(() => {
+    const originals = new Map<number, any>();
+    for (const row of student?.ai_gradings || []) {
+      if (row.source === 'ai') originals.set(Number(row.question_id), row);
+    }
+    for (const draft of student?.ai_grading_run?.ai_result?.answers || []) {
+      const key = Number(draft.questionId);
+      originals.set(key, { ...originals.get(key), ...draft, criteria_scores: draft.criteria,
+        improvement_notes: draft.improvements, achievement_percent: draft.achievementPercent });
+    }
+    return originals;
+  }, [student]);
+  const [scores, setScores] = useState<Record<number, number | undefined>>({});
+  const [overrides, setOverrides] = useState<Record<number, boolean>>({});
   const [feedbacks, setFeedbacks] = useState<Record<number, string>>({});
   const [criteria, setCriteria] = useState<Record<number, any[]>>({});
   const [generalFeedback, setGeneralFeedback] = useState(student?.feedback || '');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const nextScores: Record<number, number> = {};
+    const nextScores: Record<number, number | undefined> = {};
+    const previousOverrides: Record<number, boolean> = {};
     const nextFeedbacks: Record<number, string> = {};
     const nextCriteria: Record<number, any[]> = {};
     questions.forEach((q: any) => {
       const ans: any = answersByQuestion.get(Number(q.id));
       const ai: any = aiGradingsByQuestion.get(Number(q.id));
       const alreadyReviewed = ['reviewed', 'published'].includes(student?.grading_status);
-      if (alreadyReviewed) {
-        // Giáo viên đã từng lưu điểm cho bài này -> hiện lại đúng điểm giáo viên đã nhập trước đó.
-        nextScores[q.id] = Number(ans?.score || 0);
-        nextFeedbacks[q.id] = getAnswerFeedback(ans);
-        nextCriteria[q.id] = ans?.metadata?.gradingCriteria || ai?.criteria_scores || [];
-      } else if (ai?.criteria_scores?.length) {
-        // AI đã chấm nhưng giáo viên CHƯA lưu lần nào: để trống cột Điểm giáo viên cho GV tự nhập,
-        // chỉ giữ lại code/label/weight để biết đúng tiêu chí, kèm nhận xét AI để tham khảo.
-        nextScores[q.id] = 0;
-        nextFeedbacks[q.id] = ai?.feedback || getAnswerFeedback(ans);
-        nextCriteria[q.id] = ai.criteria_scores.map((c: any) => ({ ...c, score: null }));
-      } else {
-        // Chưa có AI chấm -> chấm tay hoàn toàn từ đầu.
-        nextScores[q.id] = Number(ans?.score || 0);
-        nextFeedbacks[q.id] = getAnswerFeedback(ans);
-        nextCriteria[q.id] = ans?.metadata?.gradingCriteria || DEFAULT_GRADING_CRITERIA[q.skill] || [];
-      }
+      const rules = student?.ai_grading_run?.rubric_snapshot?.[q.skill]?.criteria || DEFAULT_GRADING_CRITERIA[q.skill] || [];
+      nextScores[q.id] = alreadyReviewed && ans?.score != null ? Number(ans.score) : undefined;
+      previousOverrides[q.id] = alreadyReviewed && !!ans?.metadata?.scoreOverride;
+      nextFeedbacks[q.id] = alreadyReviewed ? getAnswerFeedback(ans) : ai?.feedback || getAnswerFeedback(ans);
+      const old = alreadyReviewed ? ans?.metadata?.gradingCriteria : ai?.criteria_scores;
+      nextCriteria[q.id] = rules.map((rule: any) => {
+        const found = old?.find((c: any) => c.code === rule.code);
+        return { ...rule, feedback: found?.feedback || '', score: alreadyReviewed ? found?.score ?? null : null };
+      });
     });
+    setOverrides(previousOverrides);
     setScores(nextScores);
     setFeedbacks(nextFeedbacks);
     setCriteria(nextCriteria);
@@ -296,44 +302,14 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
   }, [questions, answersByQuestion, aiGradingsByQuestion, student]);
 
   const isVstep = isVstepExam(detail);
-  const computed = useMemo(() => {
-    const bySkill: Record<string, number[]> = { Writing: [], Speaking: [] };
-    questions.forEach((q: any) => {
-      if (q.skill === 'Writing' || q.skill === 'Speaking') bySkill[q.skill].push(Number(scores[q.id] || 0));
-    });
-    const skillScores: Record<string, any> = {};
-    const writingTask1 = questions.filter((q: any) => q.skill === 'Writing' && /task.?1/i.test(q.part || '')).map((q: any) => Number(scores[q.id] || 0));
-    const writingTask2 = questions.filter((q: any) => q.skill === 'Writing' && /task.?2/i.test(q.part || '')).map((q: any) => Number(scores[q.id] || 0));
-    if (writingTask1.length && writingTask2.length) {
-      const task1Avg = writingTask1.reduce((a: number, b: number) => a + b, 0) / writingTask1.length;
-      const task2Avg = writingTask2.reduce((a: number, b: number) => a + b, 0) / writingTask2.length;
-      skillScores.Writing = {
-        task1Score: roundToHalf(task1Avg),
-        task2Score: roundToHalf(task2Avg),
-        score10: roundToHalf(task1Avg / 3 + task2Avg * 2 / 3),
-      };
-    } else if (bySkill.Writing.length) {
-      const avg = bySkill.Writing.reduce((a, b) => a + b, 0) / bySkill.Writing.length;
-      skillScores.Writing = { score10: roundToHalf(avg) };
-    }
-    if (bySkill.Speaking.length) {
-      const avg = bySkill.Speaking.reduce((a, b) => a + b, 0) / bySkill.Speaking.length;
-      skillScores.Speaking = { score10: roundToHalf(avg) };
-    }
-    const manualScore = questions.reduce((sum: number, q: any) => sum + Number(scores[q.id] || 0), 0);
-    const existingSkills = student?.skill_score_breakdown || {};
-    const listeningScore = existingSkills.Listening?.score10;
-    const readingScore = existingSkills.Reading?.score10;
-    const writingScore = skillScores.Writing?.score10;
-    const speakingScore = skillScores.Speaking?.score10;
-    const overallScore = [listeningScore, readingScore, writingScore, speakingScore].every((v) => typeof v === 'number' && !Number.isNaN(v))
-      ? roundToHalf((Number(listeningScore) + Number(readingScore) + Number(writingScore) + Number(speakingScore)) / 4)
-      : null;
-    return { skillScores, manualScore, listeningScore, readingScore, overallScore };
-  }, [questions, scores, student]);
+  const computed = useMemo(() => reviewPreview(questions, scores, student), [questions, scores, student]);
 
   const save = async () => {
     if (!student?.id) return toast.error('Không tìm thấy bài thi của học viên');
+    if (questions.some((q: any) => scores[q.id] == null || (isVstep &&
+        (!criteria[q.id]?.length || criteria[q.id].some(c => !Number.isFinite(c.score) || c.score < 0 || c.score > 10))))) {
+      return toast.error('Hãy nhập đủ điểm từng câu và tiêu chí. Điểm 0 cần được nhập rõ.');
+    }
     // Cảnh báo khi chấm lại bài đã có điểm
     if (student?.status === 'graded') {
       const ok = window.confirm('Bài này đã được chấm trước đó. Bạn có chắc muốn chấm lại và ghi đè điểm cũ không?');
@@ -344,7 +320,8 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
       const answerScores = questions.map((q: any) => ({
         questionId: q.id,
         answerId: answersByQuestion.get(Number(q.id))?.id,
-        score: Number(scores[q.id] || 0),
+        score: scores[q.id],
+        override: !!overrides[q.id],
         feedback: feedbacks[q.id] || '',
         criteria: criteria[q.id] || [],
       }));
@@ -401,7 +378,7 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
               {(criteria[q.id] || []).length > 0 && (
                 <div className="table-container" style={{ marginBottom: 12 }}>
                   <table>
-                    <thead><tr><th>Tiêu chí</th><th style={{ width: 90 }}>Điểm AI</th><th style={{ width: 120 }}>Điểm giáo viên</th><th>Nhận xét AI</th></tr></thead>
+                    <thead><tr><th>Tiêu chí</th><th style={{ width: 90 }}>Điểm AI</th><th style={{ width: 120 }}>Điểm giáo viên</th><th>Nhận xét tiêu chí</th></tr></thead>
                     <tbody>{(criteria[q.id] || []).map((criterion: any, criterionIndex: number) => {
                       const aiOriginal = (ai?.criteria_scores || []).find((c: any) => c.code === criterion.code);
                       return (
@@ -410,10 +387,11 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
                         <td style={{ textAlign: 'center', color: 'var(--gray-500)' }}>{aiOriginal?.score ?? '-'}</td>
                         <td><input type="number" min={0} max={10} step="0.5" className="form-input" placeholder="Nhập điểm" value={criterion.score ?? ''} onChange={e => {
                           const next = [...(criteria[q.id] || [])];
-                          next[criterionIndex] = { ...next[criterionIndex], score: Number(e.target.value) };
+                          next[criterionIndex] = { ...next[criterionIndex], score: e.target.value === '' ? null : Number(e.target.value) };
+                          setOverrides(prev => ({ ...prev, [q.id]: false }));
                           setCriteria(prev => ({ ...prev, [q.id]: next }));
                           const weighted = next.reduce((sum: number, item: any) => sum + Number(item.score || 0) * Number(item.weight || (1 / next.length)), 0);
-                          setScores(prev => ({ ...prev, [q.id]: Math.round(weighted * 2) / 2 }));
+                          setScores(prev => ({ ...prev, [q.id]: next.some(c => c.score == null) ? undefined : Math.round(weighted * 2) / 2 }));
                         }} /></td>
                         <td><textarea className="form-textarea" rows={2} value={criterion.feedback || ''} onChange={e => {
                           const next = [...(criteria[q.id] || [])];
@@ -429,7 +407,11 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
               <div className="grid-2">
                 <div className="form-group">
                   <label className="form-label">Điểm câu này {maxScore ? `(0 - ${maxScore})` : ''}</label>
-                  <input type="number" min={0} max={maxScore || undefined} step="0.5" className="form-input" value={scores[q.id] ?? 0} onChange={e => setScores(prev => ({ ...prev, [q.id]: Number(e.target.value) }))} />
+                  <input type="number" min={0} max={maxScore || undefined} step="0.5" className="form-input" value={scores[q.id] ?? ''} onChange={e => {
+                    const value = e.target.value;
+                    setScores(prev => ({ ...prev, [q.id]: value === '' ? undefined : Number(value) }));
+                    setOverrides(prev => ({ ...prev, [q.id]: true }));
+                  }} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">Nhận xét câu này</label>
@@ -521,6 +503,26 @@ export default function MockExamsPage() {
     await load();
   };
 
+  const awaitingGrade = canGrade && detail?.students?.some((s: any) =>
+    ['pending_ai', 'ai_processing'].includes(s.grading_status));
+  useEffect(() => {
+    if (!detail?.id || !awaitingGrade || gradingStudent) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let count = 0;
+    const poll = async () => {
+      try {
+        const res = await mockExamsApi.getById(detail.id);
+        if (active) setDetail((old: any) => old?.id === detail.id ? res.data : old);
+      } catch {
+        if (active && count === 0) toast.error('Chưa cập nhật được trạng thái chấm.');
+      }
+      if (active && ++count < 120) timer = setTimeout(poll, 5000);
+    };
+    timer = setTimeout(poll, 3000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [detail?.id, awaitingGrade, gradingStudent]);
+
   const del = async () => {
     if (!deleting?.id) return;
     try {
@@ -535,11 +537,11 @@ export default function MockExamsPage() {
 
   const runAiGrading = async (student: any) => {
     if (!student?.id) return;
-    if (!window.confirm('Chạy AI chấm Writing và Speaking cho bài này? Kết quả mới sẽ được lưu thành một lần chấm riêng.')) return;
+    if (!window.confirm(detail?.writingOnly ? 'Chạy AI chấm Writing? Giáo viên chấm Speaking thủ công.' : 'Chạy AI chấm Writing và Speaking cho bài này? Kết quả mới sẽ được lưu thành một lần chấm riêng.')) return;
     setRunningAiFor(student.id);
     try {
       await mockExamsApi.runAiGrading(student.id);
-      toast.success('AI đã chấm xong. Vui lòng mở Duyệt điểm để kiểm tra.');
+      toast.success('Đã nhận yêu cầu. Kết quả sẽ tự cập nhật.');
       await refreshDetail();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'AI chưa thể chấm bài');
@@ -710,7 +712,7 @@ export default function MockExamsPage() {
                           : (s.total_score ?? '-')}</td>
                         <td>{gradingStatus ? <Badge variant={gradingStatus === 'published' ? 'green' : gradingStatus === 'ai_failed' ? 'red' : gradingStatus === 'reviewed' ? 'blue' : 'orange'}>{gradingStatusLabel(gradingStatus)}</Badge> : '-'}</td>
                         <td>{canGradeStudent ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          {detail?.format_code === 'VSTEP_4_SKILLS' && ['pending_ai', 'ai_failed', 'reviewed', 'published'].includes(gradingStatus) && (
+                          {detail?.aiEnabled !== false && detail?.format_code === 'VSTEP_4_SKILLS' && ['pending_manual', 'ai_failed', 'reviewed', 'published'].includes(gradingStatus) && (
                             <button className="btn btn-secondary btn-sm" disabled={runningAiFor === s.id} onClick={() => runAiGrading(s)}>
                               {gradingStatus === 'ai_failed' ? <RotateCcw size={12} /> : <Bot size={12} />} {runningAiFor === s.id ? 'AI đang chấm...' : gradingStatus === 'ai_failed' ? 'Thử lại AI' : 'Chấm AI'}
                             </button>
@@ -737,12 +739,16 @@ export default function MockExamsPage() {
       )}
       {gradingStudent && detail && <GradingModal detail={detail} student={gradingStudent} onClose={() => setGradingStudent(null)} onSuccess={refreshDetail} />}
       {gradingHistory && <Modal title={`Lịch sử chấm - ${gradingHistory.student?.full_name || ''}`} size="lg" onClose={() => setGradingHistory(null)}>
-        <div className="table-container"><table><thead><tr><th>Lần</th><th>Nguồn</th><th>Trạng thái</th><th>Model</th><th>Người duyệt</th><th>Thời gian / lỗi</th></tr></thead><tbody>
+        <div className="table-container"><table><thead><tr><th>Lần</th><th>Nguồn</th><th>Trạng thái</th><th>Model và điểm</th><th>Người duyệt</th><th>Thời gian / lỗi</th></tr></thead><tbody>
           {gradingHistory.runs.length ? gradingHistory.runs.map((run: any, index: number) => <tr key={run.id}>
-            <td>#{gradingHistory.runs.length - index}</td>
+            <td>#{gradingHistory.runs.length - index} · mã {run.id}</td>
             <td>{run.trigger_type === 'automatic' ? 'Tự động' : run.trigger_type === 'retry' ? 'Chấm lại AI' : 'Chấm tay'}</td>
             <td><Badge variant={run.status === 'published' ? 'green' : run.status === 'failed' ? 'red' : 'blue'}>{gradingStatusLabel(run.status)}</Badge></td>
-            <td>{run.grading_model || '-'}</td>
+            <td>{run.trigger_type === 'manual' ? 'Thủ công' : run.grading_model || '-'}
+              {run.supersedes_run_id && <div>Kế tiếp mã {run.supersedes_run_id}</div>}
+              {run.ai_result?.answers?.map((a: any) => <div key={a.questionId}>AI · {a.part}: {a.score}</div>)}
+              {run.reviewed_result?.answers?.map((a: any) => <div key={a.questionId}>Đã duyệt · {a.part}: {a.score}</div>)}
+            </td>
             <td>{run.reviewed_by_name || '-'}</td>
             <td>
               <div>{run.created_at ? new Date(run.created_at).toLocaleString('vi-VN') : '-'}</div>

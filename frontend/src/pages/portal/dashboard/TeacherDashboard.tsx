@@ -140,14 +140,16 @@ export default function TeacherDashboard({ stats, upcoming, base }: any) {
         <StatCard label="Học viên phụ trách" value={stats?.students ?? 0} icon={Users} tone="purple" />
         <StatCard
           label="Cần chấm bài"
-          value={(stats?.pendingHomeworkGrading ?? 0) + (stats?.pendingMockExamGrading ?? 0)}
+          value={stats?.pendingHomeworkGrading == null || stats?.pendingMockExamGrading == null ? '—' : stats.pendingHomeworkGrading + stats.pendingMockExamGrading}
           icon={BadgeCheck}
           tone="orange"
-          sub={`${stats?.pendingHomeworkGrading ?? 0} bài tập · ${stats?.pendingMockExamGrading ?? 0} thi thử`}
+          sub={`${stats?.pendingHomeworkGrading ?? 'chưa tải'} bài tập · ${stats?.pendingMockExamGrading ?? 'chưa tải'} thi thử`}
         />
       </div>
 
-      <div className="portal-grid-2" style={{ marginTop: 18 }}>
+      {(stats?.pendingHomeworkGrading == null || stats?.pendingMockExamGrading == null) &&
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.location.reload()}>Thử tải lại số bài cần chấm</button>}
+      <div className="portal-grid-2"  style={{ marginTop: 18 }}>
         <WeekScheduleCard schedule={stats?.weekSchedule} />
         <MyHomeworksCard homeworks={stats?.myHomeworks} base={base} />
       </div>

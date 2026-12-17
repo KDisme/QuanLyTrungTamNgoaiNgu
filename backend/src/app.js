@@ -123,7 +123,7 @@ app.use((err, req, res, next) => {
   const isProd = process.env.NODE_ENV === 'production';
   // Lỗi 4xx do logic nghiệp vụ — an toàn để hiển thị message
   const safeMessage = status < 500 ? err.message : (isProd ? 'Internal Server Error' : err.message);
-  if (status >= 500) console.error(err.stack);
+  if (status >= 500) console.error('HTTP request failed', status, err.code || 'INTERNAL_ERROR');
   res.status(status).json({
     message: safeMessage,
     ...(err.code && { code: err.code }),

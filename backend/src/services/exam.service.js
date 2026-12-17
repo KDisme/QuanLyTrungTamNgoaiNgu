@@ -1,6 +1,8 @@
+const { deadline, clock } = require('./attempt-clock');
 const pool = require('../config/database');
 const { getFormat, getBlueprintRule, EXAM_FORMATS } = require('../config/exam.config');
 const activityLogService = require('./activityLog.service');
+const { validateReviews } = require('./gradingValidation');
 const aiGradingService = require('./aiGrading.service');
 const notificationService = require('./notification.service');
 const { calculateWritingScore, calculateSpeakingScore, calculateVstepOverall } = require('./examScoring');
@@ -319,7 +321,7 @@ class ExamService {
         `DELETE FROM exam_question_options
          WHERE id = ANY($1::int[])
            AND NOT EXISTS (
-             SELECT 1 FROM student_exam_answers sea WHERE sea.question_option_id = exam_question_options.id
+             SELECT 1 FROM student_exam_answers sea WHERE sea.selected_option_id = exam_question_options.id
            )`,
         [removedIds]
       );
@@ -693,7 +695,7 @@ class ExamService {
       };
     });
 
-    return { ...m.rows[0], students, questions: normalizedQuestions };
+    return { ...m.rows[0], students, questions: normalizedQuestions, writingOnly: aiGradingService.getConfig().writingOnly, aiEnabled: aiGradingService.getConfig().enabled };
   }
 
   async createMockExam(tenantId, userId, data) {
@@ -845,7 +847,7 @@ class ExamService {
 
   async _getMockExamStudentForAttempt(client, tenantId, mockExamStudentId, forSubmit = false) {
     const ms = await client.query(
-      `SELECT ms.*, m.status AS exam_status, m.start_time, m.end_time, m.duration_minutes, m.attempt_limit, m.exam_set_id, e.format_code, e.duration_minutes AS exam_set_duration_minutes
+      `SELECT ms.*, m.status AS exam_status, m.start_time, m.end_time, m.duration_minutes, m.attempt_limit, m.exam_set_id, e.format_code, e.settings AS clock_settings, e.duration_minutes AS exam_set_duration_minutes
        FROM mock_exam_students ms
        JOIN mock_exams m ON m.id=ms.mock_exam_id
        JOIN exam_sets e ON e.id=m.exam_set_id
@@ -865,7 +867,7 @@ class ExamService {
     return row;
   }
 
-  async _ensureInProgressAttempt(client, tenantId, mockExamStudentId, forSubmit = false) {
+  async _ensureInProgressAttempt(client, tenantId, mockExamStudentId, forSubmit = false, allowStart = false) {
     const row = await this._getMockExamStudentForAttempt(client, tenantId, mockExamStudentId, forSubmit);
     if (!row) return null;
     const existing = await client.query(
@@ -877,6 +879,9 @@ class ExamService {
     if (existing.rows.length) {
       await client.query(`UPDATE mock_exam_students SET status='in_progress', started_at=COALESCE(started_at, $1), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, [existing.rows[0].started_at || new Date(), mockExamStudentId, tenantId]);
       return { row, attempt: existing.rows[0] };
+    }
+    if (!allowStart) {
+      throw Object.assign(new Error('Lượt thi không còn đang làm. Hãy tải lại trang để kiểm tra trạng thái.'), { status: 409 });
     }
     // attemptLimit = 0 means unlimited
     const attemptLimit = Number(row.attempt_limit ?? 1);
@@ -893,22 +898,38 @@ class ExamService {
     return { row, attempt: attempt.rows[0] };
   }
 
-  async startAttempt(tenantId, mockExamStudentId) {
+  async startAttempt(tenantId, mockExamStudentId, options = {}) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const ensured = await this._ensureInProgressAttempt(client, tenantId, mockExamStudentId);
+      const { attemptId, nextSkill } = options;
+      const ensured = await this._ensureInProgressAttempt(client, tenantId, mockExamStudentId, false, attemptId == null && nextSkill == null);
+      if (!ensured) { await client.query('ROLLBACK'); return null; }
+      const { row, attempt } = ensured;
+      if ((attemptId != null || nextSkill != null) && Number(attemptId) !== Number(attempt.id)) {
+        throw Object.assign(new Error('Lượt thi đã thay đổi'), { status: 409 });
+      }
+      let skills = [];
+      if (String(row.format_code).toUpperCase().startsWith('VSTEP')) {
+        const result = await client.query(
+          `SELECT DISTINCT q.skill FROM exam_set_questions esq JOIN exam_questions q ON q.id=esq.question_id
+           WHERE esq.tenant_id=$1 AND esq.exam_set_id=$2`, [tenantId, row.exam_set_id]);
+        skills = result.rows.map(q => q.skill);
+      }
+      const now = Date.now();
+      const state = clock(row, attempt, skills, now, nextSkill);
+      if (state.skill && (attempt.clock_skill !== state.skill || !attempt.clock_started_at)) {
+        const updated = await client.query(
+          `UPDATE student_exam_attempts SET clock_skill=$1, clock_started_at=$2, clock_end_at=$3
+           WHERE id=$4 AND tenant_id=$5 RETURNING *`,
+          [state.skill, new Date(state.start), row.clock_settings?.oneWayNavigation === true ? new Date(state.end) : null, attempt.id, tenantId]);
+        ensured.attempt = updated.rows[0];
+      }
       await client.query('COMMIT');
-      if (!ensured) return null;
-      // #2: Calculate remaining_seconds server-side so frontend cannot be bypassed
-      const row = ensured.row;
-      const durationMinutes = Number(row.duration_minutes || row.exam_set_duration_minutes || 120);
-      const durationMs = durationMinutes * 60 * 1000;
-      const startedAt = new Date(ensured.attempt.started_at).getTime();
-      const endTime = row.end_time ? new Date(row.end_time).getTime() : Infinity;
-      const deadline = Math.min(startedAt + durationMs, endTime);
-      const remainingSeconds = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
-      return { attempt: ensured.attempt, started_at: ensured.attempt.started_at, remaining_seconds: remainingSeconds };
+      return { attempt: ensured.attempt, started_at: attempt.started_at,
+        remaining_seconds: Math.max(0, Math.floor((state.end - now) / 1000)),
+        skill: state.skill, skill_remaining_ms: Math.max(0, state.skillEnd - now),
+        skill_elapsed_ms: Math.max(0, now - state.start), expired: now >= state.skillEnd };
     } catch (err) { await client.query('ROLLBACK'); throw err; } finally { client.release(); }
   }
 
@@ -918,13 +939,7 @@ class ExamService {
    * Tiêu chí: started_at + duration_minutes <= NOW() hoặc end_time của kỳ thi đã qua.
    */
   _isPastAttemptDeadline(row, attempt) {
-    const now = Date.now();
-    const durationMinutes = Number(row.duration_minutes || row.exam_set_duration_minutes || 120);
-    const durationMs = durationMinutes * 60 * 1000;
-    const startedAt = new Date(attempt.started_at).getTime();
-    const endTime = row.end_time ? new Date(row.end_time).getTime() : Infinity;
-    const deadline = Math.min(startedAt + durationMs, endTime);
-    return now > deadline + 15000; // 15 giây grace period
+    return Date.now() > deadline(row, attempt) + 15000; // 15 giây grace period
   }
 
   _checkAttemptDeadline(row, attempt) {
@@ -946,6 +961,9 @@ class ExamService {
   }
 
   async _saveAnswerOnAttempt(client, tenantId, mockExamStudentId, attemptId, ans) {
+    if (ans.attemptId != null && Number(ans.attemptId) !== Number(attemptId)) {
+      throw Object.assign(new Error('Dữ liệu thuộc lượt thi khác'), { status: 409 });
+    }
     const questionId = Number(ans.questionId || ans.question_id);
     if (!questionId) return null;
     const q = await client.query(
@@ -969,12 +987,12 @@ class ExamService {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
        ON CONFLICT (attempt_id, question_id)
        DO UPDATE SET selected_option_id=EXCLUDED.selected_option_id, answer_text=EXCLUDED.answer_text, is_correct=EXCLUDED.is_correct, score=EXCLUDED.score,
-         recording_url=COALESCE(EXCLUDED.recording_url, student_exam_answers.recording_url), duration_seconds=COALESCE(EXCLUDED.duration_seconds, student_exam_answers.duration_seconds),
+         recording_url=CASE WHEN $14 THEN NULL ELSE COALESCE(EXCLUDED.recording_url, student_exam_answers.recording_url) END, duration_seconds=CASE WHEN $14 THEN NULL ELSE COALESCE(EXCLUDED.duration_seconds, student_exam_answers.duration_seconds) END,
          word_count=EXCLUDED.word_count, char_count=EXCLUDED.char_count,
          metadata=COALESCE(student_exam_answers.metadata, '{}'::jsonb) || EXCLUDED.metadata, updated_at=NOW()
        RETURNING *`,
       [tenantId, attemptId, mockExamStudentId, questionId, selectedOptionId, ans.answerText || ans.answer_text || null, isCorrect, score,
-        ans.recordingUrl || ans.recording_url || null, ans.durationSeconds || ans.duration_seconds || null, ans.wordCount || ans.word_count || null, ans.charCount || ans.char_count || null, JSON.stringify(ans.metadata || {})]
+        ans.recordingUrl || ans.recording_url || null, ans.durationSeconds || ans.duration_seconds || null, ans.wordCount || ans.word_count || null, ans.charCount || ans.char_count || null, JSON.stringify(ans.metadata || {}), ans.clearRecording === true && q.rows[0].skill === 'Speaking']
     );
     return result.rows[0];
   }
@@ -1060,17 +1078,26 @@ class ExamService {
       );
       const finalStatus = Number(manualQuestionCount.rows[0]?.count || 0) > 0 ? 'submitted' : 'graded';
       const gradingStatus = finalStatus === 'submitted'
-        ? (fmt.examType === 'VSTEP' ? 'pending_ai' : 'pending_manual')
+        ? (fmt.examType === 'VSTEP' && aiGradingService.getConfig().enabled ? 'pending_ai' : 'pending_manual')
         : 'not_required';
       await client.query(`UPDATE student_exam_attempts SET status=$1, grading_status=$2, submitted_at=NOW(), objective_score=$3, total_score=$4, skill_score_breakdown=$5::jsonb WHERE id=$6 AND tenant_id=$7`, [finalStatus, gradingStatus, objectiveScore, totalScore, JSON.stringify(skillBreakdown), attemptId, tenantId]);
       const updated = await client.query(`UPDATE mock_exam_students SET status=$1, grading_status=$2, published_at=NULL, published_by=NULL, started_at=COALESCE(started_at, $3), submitted_at=NOW(), objective_score=$4, total_score=$5, skill_score_breakdown=$6::jsonb, updated_at=NOW() WHERE id=$7 AND tenant_id=$8 RETURNING *`, [finalStatus, gradingStatus, ensured.attempt.started_at, objectiveScore, totalScore, JSON.stringify(skillBreakdown), mockExamStudentId, tenantId]);
-      await client.query('COMMIT');
-      if (finalStatus === 'submitted' && fmt.examType === 'VSTEP') {
-        setImmediate(() => {
-          aiGradingService.queueAndProcess(tenantId, mockExamStudentId, null, 'automatic')
-            .catch((err) => console.error('Automatic AI grading failed:', err.message));
-        });
+      // Commit the durable job with the attempt. Never lose a submission if queue setup fails.
+      let job;
+      if (gradingStatus === 'pending_ai') {
+        await client.query('SAVEPOINT queue_ai');
+        try {
+          job = await aiGradingService.createRun(tenantId, mockExamStudentId, null, 'automatic', client);
+        } catch {
+          await client.query('ROLLBACK TO SAVEPOINT queue_ai');
+          await client.query("UPDATE student_exam_attempts SET grading_status='ai_failed' WHERE tenant_id=$1 AND id=$2", [tenantId, attemptId]);
+          await client.query("UPDATE mock_exam_students SET grading_status='ai_failed' WHERE tenant_id=$1 AND id=$2", [tenantId, mockExamStudentId]);
+          updated.rows[0].grading_status = 'ai_failed';
+          console.warn('AI queue unavailable. Submission retained for manual review.');
+        }
       }
+      await client.query('COMMIT');
+      if (job) aiGradingService.schedule(tenantId, job.id);
       return { ...updated.rows[0], attempt_id: attemptId, attempt_no: attemptNo };
     } catch (err) { await client.query('ROLLBACK'); throw err; } finally { client.release(); }
   }
@@ -1093,7 +1120,7 @@ class ExamService {
            ORDER BY sea.attempt_no DESC, sea.id DESC
            LIMIT 1
          ) la ON TRUE
-         WHERE ms.id=$1 AND ms.tenant_id=$2`,
+         WHERE ms.id=$1 AND ms.tenant_id=$2 FOR UPDATE OF ms`,
         [mockExamStudentId, tenantId]
       );
       if (!examInfo.rows.length) { await client.query('ROLLBACK'); return null; }
@@ -1112,7 +1139,21 @@ class ExamService {
       const attemptId = row.latest_attempt_id;
 
       // #15: Validate score range before saving — lấy maxScore từ DB, không tin client
-      const answerScores = Array.isArray(data.answerScores) ? data.answerScores : [];
+      const required = await client.query(
+        `SELECT DISTINCT q.id, q.skill FROM exam_questions q
+         JOIN exam_set_questions esq ON esq.question_id=q.id AND esq.tenant_id=q.tenant_id
+         JOIN mock_exams m ON m.exam_set_id=esq.exam_set_id AND m.tenant_id=q.tenant_id
+         WHERE m.id=$1 AND q.tenant_id=$2 AND (q.skill IN ('Writing','Speaking')
+           OR q.question_type LIKE 'writing_%' OR q.question_type LIKE 'speaking_%')`,
+        [row.mock_exam_id, tenantId]
+      );
+      const snapshot = await client.query(
+        'SELECT rubric_snapshot FROM exam_grading_runs WHERE tenant_id=$1 AND attempt_id=$2 ORDER BY id DESC LIMIT 1',
+        [tenantId, attemptId]
+      );
+      const rubric = { ...aiGradingService.RUBRIC, ...snapshot.rows[0]?.rubric_snapshot };
+      const answerScores = validateReviews(Array.isArray(data.answerScores) ? data.answerScores : [],
+        required.rows, row.format_code === 'VSTEP_4_SKILLS' ? rubric : null);
       for (const item of answerScores) {
         const questionId = Number(item.questionId || item.question_id);
         if (!questionId) continue;
@@ -1140,11 +1181,13 @@ class ExamService {
         const feedback = item.feedback || item.comment || '';
         const criteria = Array.isArray(item.criteria) ? item.criteria.map((criterion) => ({
           code: String(criterion.code || ''),
+          weight: criterion.weight,
           label: String(criterion.label || criterion.code || ''),
           score: Math.max(0, Math.min(10, Number(criterion.score || 0))),
           feedback: String(criterion.feedback || ''),
         })) : [];
-        const meta = { gradingFeedback: feedback, gradingCriteria: criteria };
+        const meta = { gradingFeedback: feedback, gradingCriteria: criteria,
+          scoreOverride: item.override === true, calculatedScore: item.calculated };
         await client.query(
           `INSERT INTO student_exam_answers
            (tenant_id, attempt_id, mock_exam_student_id, question_id, score, metadata, graded_by, graded_at)
@@ -1246,7 +1289,7 @@ class ExamService {
            (tenant_id,mock_exam_student_id,attempt_id,supersedes_run_id,trigger_type,status,provider,grading_model,transcription_model,prompt_version,rubric_snapshot,reviewed_result,requested_by,reviewed_by,reviewed_at,completed_at)
            VALUES ($1,$2,$3,$4,'manual','reviewed',$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$11,NOW(),NOW()) RETURNING *`,
           [tenantId, mockExamStudentId, attemptId, supersedesRunId, cfg.provider, cfg.gradingModel, cfg.transcriptionModel, cfg.promptVersion,
-            JSON.stringify(cfg.rubric), JSON.stringify(reviewedResult), graderId]
+            JSON.stringify(rubric), JSON.stringify(reviewedResult), graderId]
         );
       } else {
         gradingRun = await client.query(
@@ -1390,6 +1433,7 @@ class ExamService {
            AND sea.tenant_id = $1
            AND (
              sea.started_at + (COALESCE(m.duration_minutes, es.duration_minutes, 120) * INTERVAL '1 minute') < NOW() - INTERVAL '1 minute'
+             OR sea.clock_end_at < NOW() - INTERVAL '1 minute'
              OR (m.end_time IS NOT NULL AND m.end_time < NOW() - INTERVAL '1 minute')
            )
          LIMIT 20`,
