@@ -9,9 +9,12 @@ const isVstepExam = (exam: any) => exam?.exam_type === 'VSTEP' || String(exam?.f
 
 import { reviewPreview } from './reviewPreview';
 
+const isWritingQuestion = (q: any) =>
+  q.skill === 'Writing' || String(q.question_type || q.questionType || '').toLowerCase().startsWith('writing_');
+
 const isManualQuestion = (q: any) => {
   const type = String(q.question_type || q.questionType || '').toLowerCase();
-  return q.skill === 'Writing' || q.skill === 'Speaking' || type.startsWith('writing_') || type.startsWith('speaking_');
+  return isWritingQuestion(q) || q.skill === 'Speaking' || type.startsWith('speaking_');
 };
 
 const getQuestionMaxScore = (q: any) => {
@@ -252,7 +255,9 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
 }
 
 function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; student: any; onClose: () => void; onSuccess: () => void }) {
-  const questions = useMemo(() => (detail?.questions || []).filter(isManualQuestion), [detail]);
+  const questions = useMemo(() => (detail?.questions || [])
+    .filter(isManualQuestion)
+    .sort((a: any, b: any) => Number(isWritingQuestion(b)) - Number(isWritingQuestion(a))), [detail]);
   const answersByQuestion = useMemo(() => new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a])), [student]);
   const aiGradingsByQuestion = useMemo(() => {
     const originals = new Map<number, any>();
