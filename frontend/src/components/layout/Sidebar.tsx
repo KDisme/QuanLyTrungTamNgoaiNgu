@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { DangXuatIcon, DoiMatKhauIcon, DoiTrungTamIcon } from '../icons/AppIcons';
+import { DangXuatIcon, DoiMatKhauIcon /* , DoiTrungTamIcon */ } from '../icons/AppIcons';
 import { useAuth } from '../../hooks/useAuth';
 import { notificationsApi } from '../../api';
 import { useUnreadNotificationCount } from '../../hooks/useUnreadNotificationCount';
 import { useNotificationStream } from '../../hooks/useNotificationStream';
 import { getPrimaryRole, ROLE_LABELS, ROLE_NAV, ROLE_PORTAL_NAMES } from '../../config/roleConfig';
-import { ChangePasswordModal } from '../common';
+import { ChangePasswordModal, Modal } from '../common';
 
 function getInitials(name: string) {
   return name.split(' ').filter(Boolean).map(w => w[0]).slice(-2).join('').toUpperCase();
@@ -26,6 +26,7 @@ export default function Sidebar() {
   const navGroups = ROLE_NAV[role];
   const [unreadCount, setUnreadCount] = useUnreadNotificationCount();
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   // useEffect(() => {
   //   const hasNotificationsNav = navGroups.some((group) => group.items.some((item) => item.to.endsWith('notifications')));
@@ -98,7 +99,7 @@ export default function Sidebar() {
       </nav>
 
       <div className="sidebar-footer">
-        <div className="sidebar-user" onClick={handleLogout} title="Đăng xuất và đổi trung tâm">
+        <div className="sidebar-user" onClick={() => setShowLogoutConfirm(true)} title="Đăng xuất">
           <div
             className="user-avatar"
             style={{ background: getAvatarColor(user?.fullName || 'U'), width: 32, height: 32 }}
@@ -145,9 +146,9 @@ export default function Sidebar() {
           <DoiMatKhauIcon size={13} />
           Đổi mật khẩu
         </button>
-        <button
+        {/* <button
           type="button"
-          onClick={handleLogout}
+          onClick={() => setShowLogoutConfirm(true)}
           style={{
             marginTop: 8,
             width: '100%',
@@ -178,9 +179,36 @@ export default function Sidebar() {
         >
           <DoiTrungTamIcon size={13} />
           Đổi trung tâm khác (Portal)
-        </button>
+        </button> */}
       </div>
       <ChangePasswordModal isOpen={showChangePassword} onClose={() => setShowChangePassword(false)} />
+      {showLogoutConfirm && (
+        <Modal
+          title="Xác nhận đăng xuất"
+          onClose={() => setShowLogoutConfirm(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowLogoutConfirm(false)}>
+                Hủy
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  setShowLogoutConfirm(false);
+                  handleLogout();
+                }}
+              >
+                Đăng xuất
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0, color: 'var(--gray-700)', fontSize: 14 }}>
+            Bạn có chắc chắn muốn đăng xuất khỏi hệ thống không?
+          </p>
+        </Modal>
+      )}
     </aside>
   );
 }
