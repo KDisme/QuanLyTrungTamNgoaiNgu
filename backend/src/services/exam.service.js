@@ -741,8 +741,17 @@ class ExamService {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
         [tenantId, data.examSetId, data.classId || null, data.title, data.startTime || null, data.endTime || null, durationMinutes, attemptLimit, data.showResult ?? true, data.status || 'upcoming', data.note || null, userId]
       );
-      await this._assignStudents(client, tenantId, result.rows[0].id, data.classId, data.studentIds || []);
-      await client.query('COMMIT'); return this.getMockExam(tenantId, result.rows[0].id);
+      const assignedIds = await this._assignStudents(client, tenantId, result.rows[0].id, data.classId, data.studentIds || []);
+      await client.query('COMMIT');
+      if (result.rows[0].status === 'active' && assignedIds.length) {
+        notificationService.createForUsers(tenantId, assignedIds, {
+          type: 'mock_exam_opened',
+          title: 'Có kỳ thi thử mới đang mở',
+          message: `Kỳ thi "${result.rows[0].title}" đã mở. Bạn có thể vào thi ngay.`,
+          link: '/student/mock-exams',
+        }).catch((err) => console.error('Failed to notify mock exam opened:', err));
+      }
+      return this.getMockExam(tenantId, result.rows[0].id);
     } catch (err) { await client.query('ROLLBACK'); throw err; } finally { client.release(); }
   }
 
@@ -762,11 +771,12 @@ class ExamService {
       }
 
       const existingExam = await client.query(
-        'SELECT id, class_id FROM mock_exams WHERE id=$1 AND tenant_id=$2 FOR UPDATE',
+        'SELECT id, class_id, status FROM mock_exams WHERE id=$1 AND tenant_id=$2 FOR UPDATE',
         [id, tenantId]
       );
       if (!existingExam.rows.length) { await client.query('ROLLBACK'); return null; }
 
+      const prevStatus = existingExam.rows[0].status;
       const prevClassId = existingExam.rows[0].class_id ? Number(existingExam.rows[0].class_id) : null;
       const nextClassId = data.classId ? Number(data.classId) : null;
       if (prevClassId !== nextClassId) {
@@ -793,12 +803,42 @@ class ExamService {
       const result = await client.query(`UPDATE mock_exams SET exam_set_id=$1,class_id=$2,title=$3,start_time=$4,end_time=$5,duration_minutes=$6,attempt_limit=$7,show_result=$8,status=$9,note=$10,updated_at=NOW() WHERE id=$11 AND tenant_id=$12 RETURNING *`,
         [data.examSetId, data.classId || null, data.title, data.startTime || null, data.endTime || null, durationMinutes, attemptLimit, data.showResult ?? true, data.status || 'upcoming', data.note || null, id, tenantId]);
       if (!result.rows.length) { await client.query('ROLLBACK'); return null; }
+      let prevAssignedSet = null;
       if (data.reassign) {
+        const prevRows = await client.query(
+          'SELECT student_id FROM mock_exam_students WHERE mock_exam_id=$1 AND tenant_id=$2',
+          [id, tenantId]
+        );
+        prevAssignedSet = new Set(prevRows.rows.map((r) => Number(r.student_id)));
         // #11: Safe reassign — only remove students who haven't started yet
         await client.query(`DELETE FROM mock_exam_students WHERE mock_exam_id=$1 AND status='assigned'`, [id]);
         await this._assignStudents(client, tenantId, id, data.classId, data.studentIds || []);
       }
-      await client.query('COMMIT'); return this.getMockExam(tenantId, id);
+
+      let notifyStudentIds = [];
+      if (result.rows[0].status === 'active') {
+        const currentRows = await client.query(
+          'SELECT student_id FROM mock_exam_students WHERE mock_exam_id=$1 AND tenant_id=$2',
+          [id, tenantId]
+        );
+        const allIds = currentRows.rows.map((r) => Number(r.student_id));
+        if (prevStatus !== 'active') {
+          notifyStudentIds = allIds;
+        } else if (prevAssignedSet) {
+          notifyStudentIds = allIds.filter((sid) => !prevAssignedSet.has(sid));
+        }
+      }
+
+      await client.query('COMMIT');
+      if (notifyStudentIds.length) {
+        notificationService.createForUsers(tenantId, notifyStudentIds, {
+          type: 'mock_exam_opened',
+          title: 'Có kỳ thi thử mới đang mở',
+          message: `Kỳ thi "${result.rows[0].title}" đã mở. Bạn có thể vào thi ngay.`,
+          link: '/student/mock-exams',
+        }).catch((err) => console.error('Failed to notify mock exam opened:', err));
+      }
+      return this.getMockExam(tenantId, id);
     } catch (err) { await client.query('ROLLBACK'); throw err; } finally { client.release(); }
   }
 
@@ -879,6 +919,7 @@ class ExamService {
       classStudents.rows.forEach(r => ids.add(Number(r.student_id)));
     }
     for (const studentId of ids) await client.query(`INSERT INTO mock_exam_students (tenant_id,mock_exam_id,student_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [tenantId, mockExamId, studentId]);
+    return Array.from(ids);
   }
 
   async _getMockExamStudentForAttempt(client, tenantId, mockExamStudentId, forSubmit = false) {
