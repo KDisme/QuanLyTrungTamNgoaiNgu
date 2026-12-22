@@ -22,9 +22,9 @@ import ClassDetailPage from './pages/classes/ClassDetailPage';
 import SchedulesPage from './pages/schedules/SchedulesPage';
 import AttendancePage from './pages/attendance/AttendancePage';
 import AttendanceTakePage from './pages/attendance/AttendanceTakePage';
-import TuitionPage from './pages/tuition/TuitionPage';
-import FeeTemplatesPage from './pages/tuition/FeeTemplatesPage';
-import ExpensesPage from './pages/expenses/ExpensesPage';
+// import TuitionPage from './pages/tuition/TuitionPage';
+// import FeeTemplatesPage from './pages/tuition/FeeTemplatesPage';
+// import ExpensesPage from './pages/expenses/ExpensesPage';
 import SettingsPage from './pages/SettingsPage';
 import QuestionBankPage from './pages/exams/QuestionBankPage';
 import ExamSetsPage from './pages/exams/ExamSetsPage';
@@ -35,11 +35,11 @@ import HomeworkAssignmentsPage from './pages/homework/HomeworkAssignmentsPage';
 import HomeworkTakePage from './pages/homework/HomeworkTakePage';
 import ProfilePage from './pages/profile/ProfilePage';
 import StudentAttendancePage from './pages/student/StudentAttendancePage';
-import StudentFeesPage from './pages/student/StudentFeesPage';
+// import StudentFeesPage from './pages/student/StudentFeesPage';
 import PlaceholderPage from './pages/student/PlaceholderPage';
 import NotificationsPage from './pages/student/NotificationsPage';
 import HomeworkPreviewPage from './pages/student/HomeworkPreviewPage';
-import PaymentResultPage from './pages/student/PaymentResultPage';
+// import PaymentResultPage from './pages/student/PaymentResultPage';
 import HomeworkFormPage from './pages/homework/HomeworkFormPage';
 import ActivityLogPage from './pages/admin/ActivityLogPage';
 import BranchesPage from './pages/branches/BranchesPage';
@@ -168,9 +168,9 @@ function TenantApp() {
         <Route path="admin/ai-grading-trial" element={<RoleRoute allow={['admin']}><AiGradingTrialPage /></RoleRoute>} />
         <Route path="admin/homework" element={<RoleRoute allow={['admin']}><HomeworkAssignmentsPage /></RoleRoute>} />
         <Route path="admin/activity-logs" element={<RoleRoute allow={['admin']}><ActivityLogPage /></RoleRoute>} />
-        <Route path="admin/tuition" element={<RoleRoute allow={['admin', 'staff']}><TuitionPage /></RoleRoute>} />
-        <Route path="admin/expenses" element={<RoleRoute allow={['admin', 'staff']}><ExpensesPage /></RoleRoute>} />
-        <Route path="admin/fee-templates" element={<RoleRoute allow={['admin', 'staff']}><FeeTemplatesPage /></RoleRoute>} />
+        {/* <Route path="admin/tuition" element={<RoleRoute allow={['admin', 'staff']}><TuitionPage /></RoleRoute>} /> */}
+        {/* <Route path="admin/expenses" element={<RoleRoute allow={['admin', 'staff']}><ExpensesPage /></RoleRoute>} /> */}
+        {/* <Route path="admin/fee-templates" element={<RoleRoute allow={['admin', 'staff']}><FeeTemplatesPage /></RoleRoute>} /> */}
         <Route path="admin/settings" element={<RoleRoute allow={['admin']}><SettingsPage /></RoleRoute>} />
 
         {/* Staff Portal */}
@@ -183,8 +183,8 @@ function TenantApp() {
         <Route path="staff/schedules" element={<RoleRoute allow={['staff']}><SchedulesPage /></RoleRoute>} />
         <Route path="staff/attendance" element={<RoleRoute allow={['staff']}><AttendancePage /></RoleRoute>} />
         <Route path="staff/attendance/take/:scheduleId" element={<RoleRoute allow={['staff']}><AttendanceTakePage /></RoleRoute>} />
-        <Route path="staff/tuition" element={<RoleRoute allow={['staff']}><TuitionPage /></RoleRoute>} />
-        <Route path="staff/fee-templates" element={<RoleRoute allow={['staff']}><FeeTemplatesPage /></RoleRoute>} />
+        {/* <Route path="staff/tuition" element={<RoleRoute allow={['staff']}><TuitionPage /></RoleRoute>} /> */}
+        {/* <Route path="staff/fee-templates" element={<RoleRoute allow={['staff']}><FeeTemplatesPage /></RoleRoute>} /> */}
         <Route path="staff/exam-questions" element={<RoleRoute allow={['staff']}><QuestionBankPage /></RoleRoute>} />
         <Route path="staff/exam-sets" element={<RoleRoute allow={['staff']}><ExamSetsPage /></RoleRoute>} />
         <Route path="staff/mock-exams" element={<RoleRoute allow={['staff']}><MockExamsPage /></RoleRoute>} />
@@ -214,11 +214,11 @@ function TenantApp() {
         <Route path="student/my-classes/:id" element={<RoleRoute allow={['student']}><ClassDetailPage /></RoleRoute>} />
         <Route path="student/my-schedule" element={<RoleRoute allow={['student']}><SchedulesPage /></RoleRoute>} />
         <Route path="student/my-attendance" element={<RoleRoute allow={['student']}><StudentAttendancePage /></RoleRoute>} />
-        <Route path="student/my-fees" element={<RoleRoute allow={['student']}><StudentFeesPage /></RoleRoute>} />
+        {/* <Route path="student/my-fees" element={<RoleRoute allow={['student']}><StudentFeesPage /></RoleRoute>} /> */}
         <Route path="student/mock-exams" element={<RoleRoute allow={['student']}><MockExamsPage /></RoleRoute>} />
         <Route path="student/homework" element={<RoleRoute allow={['student']}><HomeworkAssignmentsPage /></RoleRoute>} />
         <Route path="student/homework/:id/preview" element={<RoleRoute allow={['student']}><HomeworkPreviewPage /></RoleRoute>} />
-        <Route path="student/payment/result" element={<RoleRoute allow={['student']}><PaymentResultPage /></RoleRoute>} />
+        {/* <Route path="student/payment/result" element={<RoleRoute allow={['student']}><PaymentResultPage /></RoleRoute>} /> */}
         
         <Route path="student/my-results" element={<Navigate to="../dashboard" replace />} />
         <Route path="student/materials" element={<Navigate to="../dashboard" replace />} />

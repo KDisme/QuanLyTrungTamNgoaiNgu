@@ -207,7 +207,7 @@ export const mockExamsApi = {
   },
   submit: (mockExamStudentId: number, answers: object[]) => api.post(`/mock-exam-students/${mockExamStudentId}/submit`, { answers }),
   grade: (mockExamStudentId: number, data: object) => api.patch(`/mock-exam-students/${mockExamStudentId}/grade`, data),
-  runAiGrading: (mockExamStudentId: number) => api.post(`/mock-exam-students/${mockExamStudentId}/ai-grade`, {}, { timeout: 180000 }),
+  runAiGrading: (mockExamStudentId: number, reviewRunId?: string) => api.post(`/mock-exam-students/${mockExamStudentId}/ai-grade`, { reviewRunId }, { timeout: 180000 }),
   getGradingHistory: (mockExamStudentId: number) => api.get(`/mock-exam-students/${mockExamStudentId}/grading-history`),
   publishGrade: (mockExamStudentId: number) => api.post(`/mock-exam-students/${mockExamStudentId}/publish-grade`),
   getAiConfig: () => api.get('/exam-ai-config'),

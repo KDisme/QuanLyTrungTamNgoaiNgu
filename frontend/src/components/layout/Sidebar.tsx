@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LogOut, KeyRound } from 'lucide-react';
+import { DangXuatIcon, DoiMatKhauIcon, DoiTrungTamIcon } from '../icons/AppIcons';
 import { useAuth } from '../../hooks/useAuth';
 import { notificationsApi } from '../../api';
 import { useUnreadNotificationCount } from '../../hooks/useUnreadNotificationCount';
@@ -109,7 +109,7 @@ export default function Sidebar() {
             <div className="user-name">{user?.fullName}</div>
             <div className="user-role">{ROLE_LABELS[role]}</div>
           </div>
-          <LogOut size={14} style={{ color: '#ef4444', flexShrink: 0 }} />
+          <DangXuatIcon size={14} style={{ color: '#ef4444', flexShrink: 0 }} />
         </div>
         <button
           type="button"
@@ -142,7 +142,7 @@ export default function Sidebar() {
             e.currentTarget.style.color = '#cbd5e1';
           }}
         >
-          <KeyRound size={13} />
+          <DoiMatKhauIcon size={13} />
           Đổi mật khẩu
         </button>
         <button
@@ -176,7 +176,7 @@ export default function Sidebar() {
             e.currentTarget.style.color = '#cbd5e1';
           }}
         >
-          <LogOut size={13} />
+          <DoiTrungTamIcon size={13} />
           Đổi trung tâm khác (Portal)
         </button>
       </div>
