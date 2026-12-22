@@ -124,6 +124,11 @@ function MockExamForm({ initial, onClose, onSuccess }: { initial?: any; onClose:
     }
   };
 
+  const hasSubmittedStudents = !!initial && (
+    Number(initial.submitted_count || 0) > 0 ||
+    (Array.isArray(initial.students) && initial.students.some((s: any) => ['submitted', 'graded'].includes(s.status)))
+  );
+
   return (
     <Modal title={initial ? 'Sửa kỳ thi thử' : 'Tạo kỳ thi thử'} size="lg" onClose={onClose} footer={<><button className="btn btn-secondary" onClick={onClose}>Huỷ</button><button className="btn btn-primary" onClick={submit}>Lưu</button></>}>
       <div className="grid-2">
@@ -137,7 +142,14 @@ function MockExamForm({ initial, onClose, onSuccess }: { initial?: any; onClose:
             durationMinutes: selectedSet?.duration_minutes ? Number(selectedSet.duration_minutes) : f.durationMinutes,
           }));
         }}><option value="">Chọn bộ đề</option>{examSets.map(e => <option key={e.id} value={e.id}>{e.title} - {e.exam_type} ({e.duration_minutes || 120} phút)</option>)}</select></div>
-        <div className="form-group"><label className="form-label">Lớp tham gia</label><select className="form-select" value={form.classId || ''} onChange={e => setForm((f: any) => ({ ...f, classId: e.target.value }))}><option value="">Không gán lớp</option>{classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+        <div className="form-group">
+          <label className="form-label">Lớp tham gia</label>
+          <select className="form-select" value={form.classId || ''} disabled={hasSubmittedStudents} onChange={e => setForm((f: any) => ({ ...f, classId: e.target.value }))}>
+            <option value="">Không gán lớp</option>
+            {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          {hasSubmittedStudents && <div style={{ color: 'var(--gray-500)', fontSize: 12, marginTop: 4 }}>Kỳ thi đã có học viên nộp bài, không thể đổi lớp tham gia.</div>}
+        </div>
         <div className="form-group"><label className="form-label">Bắt đầu</label><input type="datetime-local" className="form-input" value={form.startTime} onChange={e => setForm((f: any) => ({ ...f, startTime: e.target.value }))} /></div>
         <div className="form-group"><label className="form-label">Kết thúc</label><input type="datetime-local" className="form-input" value={form.endTime} onChange={e => setForm((f: any) => ({ ...f, endTime: e.target.value }))} /></div>
         <div className="form-group">

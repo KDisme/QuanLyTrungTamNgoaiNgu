@@ -761,6 +761,27 @@ class ExamService {
         await assertBelongsToTenant(client, 'users', data.studentIds, tenantId);
       }
 
+      const existingExam = await client.query(
+        'SELECT id, class_id FROM mock_exams WHERE id=$1 AND tenant_id=$2 FOR UPDATE',
+        [id, tenantId]
+      );
+      if (!existingExam.rows.length) { await client.query('ROLLBACK'); return null; }
+
+      const prevClassId = existingExam.rows[0].class_id ? Number(existingExam.rows[0].class_id) : null;
+      const nextClassId = data.classId ? Number(data.classId) : null;
+      if (prevClassId !== nextClassId) {
+        const submittedCheck = await client.query(
+          `SELECT 1 FROM mock_exam_students
+           WHERE mock_exam_id=$1 AND tenant_id=$2 AND status IN ('submitted', 'graded')
+           LIMIT 1`,
+          [id, tenantId]
+        );
+        if (submittedCheck.rows.length) {
+          await client.query('ROLLBACK');
+          throw Object.assign(new Error('Kỳ thi đã có học viên nộp bài, không thể đổi lớp tham gia'), { status: 400 });
+        }
+      }
+
       let durationMinutes = data.durationMinutes;
       if ((!durationMinutes || Number(durationMinutes) <= 0) && data.examSetId) {
         const es = await client.query('SELECT duration_minutes FROM exam_sets WHERE id=$1 AND tenant_id=$2', [data.examSetId, tenantId]);
