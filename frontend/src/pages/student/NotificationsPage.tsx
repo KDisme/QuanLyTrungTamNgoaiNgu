@@ -10,6 +10,8 @@ import { Badge, EmptyState, Loading } from '../../components/common';
 const TYPE_LABELS: Record<string, { label: string; variant: 'blue' | 'green' | 'purple' | 'gray' }> = {
   homework_assigned: { label: 'Bài tập mới', variant: 'blue' },
   homework_graded: { label: 'Đã chấm điểm', variant: 'green' },
+  mock_exam_opened: { label: 'Kỳ thi mới', variant: 'purple' },
+  exam_grade_published: { label: 'Điểm thi thử', variant: 'green' },
   system: { label: 'Hệ thống', variant: 'gray' },
 };
 
