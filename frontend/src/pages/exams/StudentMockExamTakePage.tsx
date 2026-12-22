@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Camera, CheckCircle2, Headphones, Mic, Pause, Play, RotateCcw, Save, Send, Square } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Mic, Pause, Play, RotateCcw, Save, Send, Square } from 'lucide-react';
 import { mockExamsApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
 import { Badge, EmptyState, Loading, SecureAudio } from '../../components/common';
 import { clearChunks, loadChunks, saveChunk } from '../../utils/recordingBackup';
+import ExamPreCheckLobby from './ExamPreCheckLobby';
 
 type PageMode = 'mock' | 'practice';
 type RecordingState = {
@@ -17,7 +18,6 @@ type RecordingState = {
 };
 type AudioState = { currentTime: number; duration: number; ended: boolean; playing: boolean; hasStarted: boolean };
 type SpeakingFlowState = { sectionKey: string; phase: 'prep' | 'recording' | 'done'; remaining: number; total: number; autoStarted: boolean };
-type PreflightStatus = 'avatar' | 'sound' | 'ready';
 
 const SKILL_ORDER = ['Listening', 'Reading', 'Writing', 'Speaking'];
 // Thời gian mặc định VSTEP nếu server không cung cấp (fallback)
@@ -212,7 +212,6 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const [recordings, setRecordings] = useState<Record<number, RecordingState>>({});
   const [audioStates, setAudioStates] = useState<Record<string, AudioState>>({});
   const [started, setStarted] = useState(mode === 'practice');
-  const [preflightStatus, setPreflightStatus] = useState<PreflightStatus>('avatar');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [activeSectionKey, setActiveSectionKey] = useState('');
   const [unlockedSkillIndex, setUnlockedSkillIndex] = useState(0);
@@ -1265,60 +1264,28 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
 
   if (mode === 'mock' && !started) {
     return (
-      <div className="vstep-exam-page">
-        <style>{PAGE_STYLE}</style>
-        <div className="exam-start-card preflight-card">
-          <button className="btn btn-secondary btn-sm" onClick={goToMockExamsList}><ArrowLeft size={12} /> Quay lại</button>
-          <h1>{exam.title}</h1>
-          <p>{exam.exam_set_title} • VSTEP: Nghe → Đọc → Viết → Nói</p>
-          <div className="preflight-steps">
-            <button className={`preflight-step ${preflightStatus === 'avatar' ? 'active' : ''}`} onClick={() => setPreflightStatus('avatar')}>1. Kiểm tra camera</button>
-            <button className={`preflight-step ${preflightStatus === 'sound' ? 'active' : ''}`} onClick={() => setPreflightStatus('sound')}>2. Kiểm tra âm thanh</button>
-            <button className={`preflight-step ${preflightStatus === 'ready' ? 'active' : ''}`} onClick={() => setPreflightStatus('ready')}>3. Nhận đề</button>
-          </div>
-          {preflightStatus === 'avatar' && (
-            <div className="preflight-panel">
-              <Camera size={42} />
-              {/* #17: Renamed from 'Chụp ảnh xác nhận danh tính' to 'Kiểm tra camera' — avatar is not uploaded to server */}
-              <h2>Kiểm tra camera</h2>
-              <p>Bấm chụp ảnh để kiểm tra camera hoạt động tốt trước khi vào thi. Ảnh không được lưu lên hệ thống.</p>
-              <input type="file" accept="image/*" capture="user" onChange={e => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                if (avatarUrl) URL.revokeObjectURL(avatarUrl);
-                setAvatarUrl(URL.createObjectURL(file));
-              }} />
-              {avatarUrl && <img src={avatarUrl} alt="camera-preview" className="avatar-preview" />}
-              <button className="btn btn-primary" onClick={() => setPreflightStatus('sound')} disabled={!avatarUrl}>Tiếp tục kiểm tra âm thanh</button>
-            </div>
-          )}
-          {preflightStatus === 'sound' && (
-            <div className="preflight-panel">
-              <Headphones size={42} />
-              <h2>Kiểm tra tai nghe và microphone</h2>
-              <p>Bấm thu âm, nói to rõ vào micro rồi nghe lại bản thu để xác nhận âm thanh ổn định trước khi vào thi.</p>
-              <div className="mic-test-box">
-                {micTest.status !== 'recording' ? <button className="btn btn-primary" onClick={startMicTest}><Mic size={14} /> Thu âm test micro</button> : <button className="btn btn-danger" onClick={stopMicTest}><Square size={14} /> Dừng thu</button>}
-                {micTest.url && <audio controls src={micTest.url} />}
-              </div>
-              <button className="btn btn-primary" onClick={() => setPreflightStatus('ready')} disabled={!micTest.url}>Tôi đã nghe lại và micro ổn định</button>
-            </div>
-          )}
-          {preflightStatus === 'ready' && (
-            <div className="preflight-panel">
-              <CheckCircle2 size={42} />
-              <h2>Sẵn sàng nhận đề</h2>
-              <div className="exam-start-grid">
-                <div><b>Listening</b><span>3 part, mỗi part 1 audio. Được đọc câu hỏi trước rồi tự bấm Play. Không dừng/tua trong thi thử.</span></div>
-                <div><b>Reading</b><span>4 part, mỗi part 1 bài đọc và 10 câu. Được chuyển qua lại giữa các part Reading.</span></div>
-                <div><b>Writing & Speaking</b><span>Writing có đếm từ. Speaking gồm 3 Part, tổng 12 phút, tự động chuyển Part và tự động ghi âm (không có thêm thời gian kiểm tra riêng).</span></div>
-              </div>
-              {exam.status !== 'active' && <div className="alert alert-warning">Kỳ thi chưa ở trạng thái đang mở.</div>}
-              <button className="btn btn-primary" onClick={startExam} disabled={!canSubmit}><Play size={15} /> Nhận đề</button>
-            </div>
-          )}
-        </div>
-      </div>
+      <ExamPreCheckLobby
+        exam={exam}
+        studentRow={studentRow}
+        user={user}
+        questions={questions}
+        isVstep={isVstep}
+        canSubmit={!!canSubmit}
+        avatarUrl={avatarUrl}
+        onAvatarChange={(url) => {
+          if (avatarUrl && avatarUrl.startsWith('blob:')) URL.revokeObjectURL(avatarUrl);
+          setAvatarUrl(url);
+        }}
+        micTest={{
+          status: micTest.status === 'recording' ? 'recording' : micTest.status === 'ready' ? 'ready' : 'idle',
+          url: micTest.url,
+          durationSeconds: micTest.durationSeconds,
+        }}
+        onStartMicTest={startMicTest}
+        onStopMicTest={stopMicTest}
+        onStartExam={startExam}
+        onBack={goToMockExamsList}
+      />
     );
   }
 
