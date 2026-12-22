@@ -237,6 +237,14 @@ class ExamService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const question = await this._insertQuestion(client, tenantId, userId, data);
+      await client.query('COMMIT');
+      return this.getQuestion(tenantId, question.id);
+    } catch (err) { await client.query('ROLLBACK'); throw err; }
+    finally { client.release(); }
+  }
+
+  async _insertQuestion(client, tenantId, userId, data) {
       const group = await this.upsertQuestionGroup(client, tenantId, userId, data);
       if (group?.group_key) data.groupKey = group.group_key;
       const result = await client.query(
@@ -253,10 +261,7 @@ class ExamService {
       );
       const question = result.rows[0];
       await this._replaceOptions(client, question.id, data.options);
-      await client.query('COMMIT');
-      return this.getQuestion(tenantId, question.id);
-    } catch (err) { await client.query('ROLLBACK'); throw err; }
-    finally { client.release(); }
+      return question;
   }
 
   async updateQuestion(tenantId, id, raw) {
@@ -366,6 +371,14 @@ class ExamService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const examSet = await this._insertExamSet(client, tenantId, userId, data);
+      await client.query('COMMIT');
+      return this.getExamSet(tenantId, examSet.id);
+    } catch (err) { await client.query('ROLLBACK'); throw err; }
+    finally { client.release(); }
+  }
+
+  async _insertExamSet(client, tenantId, userId, data) {
       const fmt = getFormat(data.formatCode || data.format_code || 'TOEIC_LR');
       const settings = { ...(fmt.settings || {}), ...(data.settings || {}) };
       const result = await client.query(
@@ -376,10 +389,7 @@ class ExamService {
       );
       const examSet = result.rows[0];
       if (Array.isArray(data.questionIds) && data.questionIds.length) await this._replaceExamSetQuestions(client, tenantId, examSet.id, data.questionIds);
-      await client.query('COMMIT');
-      return this.getExamSet(tenantId, examSet.id);
-    } catch (err) { await client.query('ROLLBACK'); throw err; }
-    finally { client.release(); }
+      return examSet;
   }
 
   async updateExamSet(tenantId, id, data) {
