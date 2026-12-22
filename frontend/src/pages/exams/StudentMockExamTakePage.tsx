@@ -1327,7 +1327,9 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   };
 
   const hasGroupedQuestionSection = (section: any) => {
-    if (!section || section.skill === 'Reading' || section.skill === 'Speaking') return false;
+    if (!section || section.skill === 'Speaking') return false;
+    if (section.skill === 'Reading' && (isVstep || !section.questions?.every((q: any) =>
+      String(q.group_key || q.groupKey || '').startsWith('LRZIP_')))) return false;
     if (isVstep && section.skill === 'Listening') return false;
     const counts = new Map<string, number>();
     (section.questions || []).forEach((q: any) => {
@@ -1353,7 +1355,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       return (
         <section key={key} className="exam-question-group-card">
           <div className="exam-question-head"><Badge variant="gray">Nhóm {groupIndex + 1}</Badge><b>{first.part}</b></div>
-          {groupContent && <div className="exam-group-content">{groupContent}</div>}
+          {groupContent && <div className="exam-group-content" style={{whiteSpace:"pre-wrap"}}>{groupContent}</div>}
           {groupAudio && (isPractice ? <div className="exam-normal-audio"><SecureAudio src={groupAudio} /></div> : <StrictAudioPlayer src={groupAudio} audioKey={audioKey} state={audioState} updateState={updateAudioState} registerAudio={registerAudio} />)}
           {items.map((q: any, index: number) => renderQuestion(q, index, true, true))}
         </section>
@@ -1531,7 +1533,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               {isPractice && <Badge variant="green"><Save size={12} /> Luyện thi: audio phát thủ công, nghe lại nhiều lần</Badge>}
             </div>
 
-            {activeSkill === 'Reading' && !isPractice && <div className="alert alert-info">Reading có 4 Part. Bạn được chuyển qua lại tự do trong Reading. Khi chuyển sang Writing, hệ thống sẽ cảnh báo nếu còn câu chưa trả lời.</div>}
+            {isVstep && activeSkill === 'Reading' && !isPractice && <div className="alert alert-info">Reading có 4 Part. Bạn được chuyển qua lại tự do trong Reading. Khi chuyển sang Writing, hệ thống sẽ cảnh báo nếu còn câu chưa trả lời.</div>}
 
             {isVstepListeningSection ? (
               <div className="vstep-listening-paper">

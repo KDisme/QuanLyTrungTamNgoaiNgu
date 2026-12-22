@@ -237,7 +237,7 @@ tenantRouter.get('/payments/my-orders', authenticate, requireRole('student'), pa
 
 // Exams / Mock test module
 const vstepZip = multer({ storage: multer.memoryStorage(), limits: { fileSize: 80 * 1024 * 1024, files: 1, fields: 0 } });
-tenantRouter.post('/exam-import/vstep', authenticate, requireRole('admin', 'staff'),
+tenantRouter.post(['/exam-import/vstep','/exam-import/zip'], authenticate, requireRole('admin', 'staff'),
   vstepZip.single('file'), async (req, res, next) => {
     try {
       const result = await require('../services/vstepImport')(req.file?.buffer, req.tenant.id, req.user.id, req.query.commit === '1', uploadDir);
