@@ -8,6 +8,7 @@ import { useAuth } from '../../hooks/useAuth';
 const isVstepExam = (exam: any) => exam?.exam_type === 'VSTEP' || String(exam?.format_code || '').toUpperCase().startsWith('VSTEP');
 
 import { reviewPreview } from './reviewPreview';
+import ObjectiveSkillReviewPanel from './ObjectiveSkillReviewPanel';
 
 const isWritingQuestion = (q: any) =>
   q.skill === 'Writing' || String(q.question_type || q.questionType || '').toLowerCase().startsWith('writing_');
@@ -262,10 +263,26 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
   onRegrade?: () => void;
   regrading: boolean;
 }) {
-  const questions = useMemo(() => (detail?.questions || [])
+  const allQuestions = useMemo(() => detail?.questions || [], [detail]);
+  const listeningQuestions = useMemo(() => allQuestions.filter((q: any) => q.skill === 'Listening'), [allQuestions]);
+  const readingQuestions = useMemo(() => allQuestions.filter((q: any) => q.skill === 'Reading'), [allQuestions]);
+  const writingQuestions = useMemo(() => allQuestions.filter(isWritingQuestion), [allQuestions]);
+  const speakingQuestions = useMemo(() => allQuestions.filter((q: any) => !isWritingQuestion(q) && isManualQuestion(q)), [allQuestions]);
+
+  const questions = useMemo(() => allQuestions
     .filter(isManualQuestion)
-    .sort((a: any, b: any) => Number(isWritingQuestion(b)) - Number(isWritingQuestion(a))), [detail]);
+    .sort((a: any, b: any) => Number(isWritingQuestion(b)) - Number(isWritingQuestion(a))), [allQuestions]);
   const answersByQuestion = useMemo(() => new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a])), [student]);
+
+  const defaultSkill = useMemo<'Listening' | 'Reading' | 'Writing' | 'Speaking'>(() => {
+    if (writingQuestions.length) return 'Writing';
+    if (speakingQuestions.length) return 'Speaking';
+    if (listeningQuestions.length) return 'Listening';
+    if (readingQuestions.length) return 'Reading';
+    return 'Listening';
+  }, [writingQuestions.length, speakingQuestions.length, listeningQuestions.length, readingQuestions.length]);
+  const [activeSkill, setActiveSkill] = useState<'Listening' | 'Reading' | 'Writing' | 'Speaking'>(defaultSkill);
+  useEffect(() => { setActiveSkill(defaultSkill); }, [defaultSkill, student?.id]);
   const aiGradingsByQuestion = useMemo(() => {
     const originals = new Map<number, any>();
     for (const row of student?.ai_gradings || []) {
@@ -316,6 +333,49 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
   const isVstep = isVstepExam(detail);
   const computed = useMemo(() => reviewPreview(questions, scores, student), [questions, scores, student]);
 
+  const objectiveCorrectCount = (qs: any[]) => qs.filter((q) => {
+    const ans = answersByQuestion.get(Number(q.id));
+    if (!ans) return false;
+    if (ans.is_correct === true) return true;
+    const selectedId = Number(ans.selected_option_id || 0);
+    const matched = (q.options || []).find((o: any) => Number(o.id) === selectedId);
+    return !!(matched && (matched.isCorrect || matched.is_correct));
+  }).length;
+
+  const listeningCorrect = useMemo(() => objectiveCorrectCount(listeningQuestions), [listeningQuestions, answersByQuestion]);
+  const readingCorrect = useMemo(() => objectiveCorrectCount(readingQuestions), [readingQuestions, answersByQuestion]);
+  const activeManualQuestions = useMemo(
+    () => (activeSkill === 'Writing' ? writingQuestions : activeSkill === 'Speaking' ? speakingQuestions : []),
+    [activeSkill, writingQuestions, speakingQuestions]
+  );
+
+  const skillTabs = [
+    ...(listeningQuestions.length ? [{
+      key: 'Listening' as const,
+      label: 'Nghe',
+      sub: `${listeningCorrect}/${listeningQuestions.length} câu đúng`,
+      value: isVstep ? (computed.listeningScore ?? '-') : `${listeningCorrect}/${listeningQuestions.length}`,
+    }] : []),
+    ...(readingQuestions.length ? [{
+      key: 'Reading' as const,
+      label: 'Đọc',
+      sub: `${readingCorrect}/${readingQuestions.length} câu đúng`,
+      value: isVstep ? (computed.readingScore ?? '-') : `${readingCorrect}/${readingQuestions.length}`,
+    }] : []),
+    ...(writingQuestions.length ? [{
+      key: 'Writing' as const,
+      label: 'Viết',
+      sub: writingQuestions.some((q: any) => answersByQuestion.get(Number(q.id))?.answer_text) ? 'Chờ giáo viên duyệt' : 'Chưa nộp bài',
+      value: computed.skillScores.Writing?.score10 != null ? computed.skillScores.Writing.score10 : '-',
+    }] : []),
+    ...(speakingQuestions.length ? [{
+      key: 'Speaking' as const,
+      label: 'Nói',
+      sub: speakingQuestions.some((q: any) => answersByQuestion.get(Number(q.id))?.recording_url) ? 'Chờ giáo viên duyệt' : 'Chưa nộp bài',
+      value: computed.skillScores.Speaking?.score10 != null ? computed.skillScores.Speaking.score10 : '-',
+    }] : []),
+  ];
+
   const save = async () => {
     if (!student?.id) return toast.error('Không tìm thấy bài thi của học viên');
     if (questions.some((q: any) => scores[q.id] == null || (isVstep &&
@@ -349,7 +409,7 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
   };
 
   return (
-    <Modal title={`Chấm bài - ${student?.full_name || ''}`} size="lg" onClose={onClose} footer={
+    <Modal title={`Chấm bài - ${student?.full_name || ''}`} size="2xl" onClose={onClose} footer={
       <>
         {onRegrade && (
           <button className="btn btn-secondary" onClick={onRegrade} disabled={saving || regrading}>
@@ -364,12 +424,63 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
     }>
       <div style={{ display: 'grid', gap: 14 }}>
         <div className="alert alert-info"><Bot size={16} /> Điểm AI là bản nháp. Teacher/Admin cần kiểm tra từng tiêu chí và bấm Lưu duyệt trước khi công bố.</div>
-        <div className="grid-2">
-          <div className="stat-card"><div><div className="stat-value">{isVstep ? `Nghe: ${computed.listeningScore ?? '-'} · Đọc: ${computed.readingScore ?? '-'}` : (student?.objective_score ?? 0)}</div><div className="stat-label">{isVstep ? 'TRẮC NGHIỆM (THANG 10)' : 'ĐIỂM TRẮC NGHIỆM TỰ ĐỘNG'}</div></div><FileCheck2 color="var(--primary)" /></div>
-          <div className="stat-card"><div><div className="stat-value">{isVstep ? (computed.overallScore != null ? `${computed.overallScore}/10` : 'Chưa đủ 4 kỹ năng') : computed.manualScore}</div><div className="stat-label">{isVstep ? 'OVERALL VSTEP DỰ KIẾN' : 'ĐIỂM WRITING/SPEAKING'}</div></div><CheckCircle2 color="var(--success)" /></div>
+
+        {/* Horizontal skill tabs + Overall summary */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+          {skillTabs.map((tab) => {
+            const active = activeSkill === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveSkill(tab.key)}
+                style={{
+                  textAlign: 'left',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 10,
+                  border: active ? '2px solid var(--primary)' : '1px solid var(--gray-200)',
+                  background: active ? '#eff6ff' : '#fff',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15, color: active ? 'var(--primary)' : 'var(--gray-900)' }}>{tab.label}</div>
+                  <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 2 }}>{tab.sub}</div>
+                </div>
+                <div style={{ fontWeight: 800, fontSize: 20, color: active ? 'var(--primary)' : 'var(--gray-800)' }}>{tab.value}</div>
+              </button>
+            );
+          })}
+
+          <div style={{ border: '1px solid var(--gray-200)', borderRadius: 12, padding: '12px 14px', background: 'var(--gray-50)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--gray-500)', textTransform: 'uppercase' }}>
+                {isVstep ? 'Overall VSTEP dự kiến' : 'Tổng điểm'}
+              </div>
+              <div style={{ fontWeight: 800, fontSize: 16, marginTop: 2, color: 'var(--gray-900)' }}>
+                {isVstep ? (computed.overallScore != null ? `${computed.overallScore}/10` : 'Chưa đủ 4 kỹ năng') : `${Number(student?.objective_score || 0) + Number(computed.manualScore || 0)}`}
+              </div>
+            </div>
+            <CheckCircle2 size={20} color="var(--success)" />
+          </div>
         </div>
 
-        {questions.length === 0 ? <EmptyState message="Bài thi này không có câu Writing/Speaking cần chấm thủ công" /> : questions.map((q: any, index: number) => {
+        {(activeSkill === 'Listening' || activeSkill === 'Reading') ? (
+          <ObjectiveSkillReviewPanel
+            skill={activeSkill}
+            questions={activeSkill === 'Listening' ? listeningQuestions : readingQuestions}
+            answersByQuestion={answersByQuestion}
+            score10={activeSkill === 'Listening' ? computed.listeningScore : computed.readingScore}
+            isVstep={isVstep}
+          />
+        ) : activeManualQuestions.length === 0 ? (
+          <EmptyState message="Bài thi này không có câu hỏi cho kỹ năng đang chọn" />
+        ) : activeManualQuestions.map((q: any, index: number) => {
           const ans: any = answersByQuestion.get(Number(q.id));
           const ai: any = aiGradingsByQuestion.get(Number(q.id));
           const maxScore = getQuestionMaxScore(q);

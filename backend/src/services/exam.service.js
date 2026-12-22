@@ -7,6 +7,7 @@ const aiGradingService = require('./aiGrading.service');
 const notificationService = require('./notification.service');
 const { calculateWritingScore, calculateSpeakingScore, calculateVstepOverall } = require('./examScoring');
 const { assertBelongsToTenant, assertSingleBelongsToTenant } = require('../utils/tenantGuard');
+const { applyExamShuffle } = require('../utils/examShuffle');
 
 function toInt(value, fallback) {
   const n = parseInt(value, 10);
@@ -685,7 +686,20 @@ class ExamService {
        GROUP BY esq.id, q.id, g.id
        ORDER BY esq.order_number`, [m.rows[0].exam_set_id, tenantId]
     );
-    const normalizedQuestions = questions.rows.map(q => {
+    let rawQuestions = questions.rows;
+    if (isStudentOnly && students[0]) {
+      const st = students[0];
+      const attemptLimit = Number(m.rows[0].attempt_limit ?? 1);
+      const used = Number(st.attempts_used || 0);
+      const canStartAnother = attemptLimit === 0 || used < attemptLimit;
+      const attemptNo = st.latest_attempt_status === 'in_progress'
+        ? Number(st.latest_attempt_no || 1)
+        : (canStartAnother ? used + 1 : Math.max(1, Number(st.latest_attempt_no || used || 1)));
+      const shuffleSeed = `${st.id}-${attemptNo}`;
+      rawQuestions = applyExamShuffle(rawQuestions, m.rows[0].exam_set_settings, shuffleSeed);
+    }
+
+    const normalizedQuestions = rawQuestions.map(q => {
       const { explanation, metadata, ...safeQ } = q;
       return {
         ...safeQ,
