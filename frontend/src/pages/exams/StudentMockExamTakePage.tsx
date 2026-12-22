@@ -1231,7 +1231,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               <span>{formatSeconds(audioState.currentTime)} / {formatSeconds(audioState.duration)}</span>
             </div>
           )}
-          <p className="speaking-note-red">* Audio câu hỏi tự động phát một lần, không thể tạm dừng hoặc tua. Chỉ bấm "Nghe câu hỏi" nếu trình duyệt chưa tự phát. *</p>
+          {activeSpeakingAudioUrl && <p className="speaking-note-red">* Audio câu hỏi tự động phát một lần, không thể tạm dừng hoặc tua. Chỉ bấm "Nghe câu hỏi" nếu trình duyệt chưa tự phát. *</p>}
           {groupContent && <div className="speaking-content-block">{groupContent}</div>}
           {q.image_url && <img src={q.image_url} alt="speaking prompt" className="exam-question-image" />}
           <div className="speaking-question-list">
