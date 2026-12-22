@@ -182,9 +182,10 @@ function MockExamForm({ initial, onClose, onSuccess }: { initial?: any; onClose:
   );
 }
 
-function StudentResultPanel({ detail, student }: { detail: any; student: any }) {
+function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; student: any; onTakeExam?: () => void }) {
   const isVstep = isVstepExam(detail);
   const skillScores = student?.skill_score_breakdown || {};
+  const isSubmittedOrGraded = ['submitted', 'graded'].includes(student?.status);
   const showResult = detail?.show_result !== false && student?.status === 'graded' && (!!student?.published_at || student?.grading_status === 'not_required');
   const answersByQuestion = new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a]));
   const gradingsByQuestion = new Map<number, any>((student?.ai_gradings || []).map((a: any) => [Number(a.question_id), a]));
@@ -197,6 +198,31 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
       : 'Chưa đủ 4 kỹ năng');
 
   if (!student) return <EmptyState message="Không tìm thấy bài thi của bạn" />;
+
+  if (!isSubmittedOrGraded) {
+    const isInProgress = student.status === 'in_progress';
+    return (
+      <div style={{ display: 'grid', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span>Trạng thái:</span>
+          <StatusBadge status={student.status} />
+        </div>
+        <div className="alert alert-info">
+          {isInProgress
+            ? 'Bạn đang làm dở bài thi này. Hãy hoàn thành và nộp bài để xem kết quả.'
+            : 'Bạn chưa bắt đầu làm bài thi này.'}
+        </div>
+        {detail?.status === 'active' && onTakeExam && (
+          <div>
+            <button type="button" className="btn btn-primary" onClick={onTakeExam}>
+              <PlayCircle size={15} /> {isInProgress ? 'Tiếp tục làm bài' : 'Vào thi thử'}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="grid-2">
@@ -204,8 +230,17 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
         <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep && totalObjectiveQuestions ? `${student.objective_score ?? 0}/${totalObjectiveQuestions}` : (student.objective_score ?? 0)) : '-'}</div><div className="stat-label">{isVstep ? 'TRẮC NGHIỆM (NGHE + ĐỌC)' : 'ĐIỂM TRẮC NGHIỆM'}</div></div><FileCheck2 color="var(--primary)" /></div>
         <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep ? vstepOverallDisplay : (student.total_score ?? '-')) : '-'}</div><div className="stat-label">{isVstep ? 'ĐIỂM OVERALL VSTEP' : 'TỔNG ĐIỂM'}</div></div><CheckCircle2 color="var(--success)" /></div>
       </div>
-      <div>Trạng thái: <StatusBadge status={student.status} /></div>
-      {!showResult && <div className="alert alert-warning">Bài của bạn đã nộp nhưng chưa được giáo viên chấm xong, hoặc kỳ thi chưa bật hiển thị kết quả.</div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span>Trạng thái:</span>
+        <StatusBadge status={student.status} />
+      </div>
+      {!showResult && (
+        <div className="alert alert-warning">
+          {student.status === 'submitted'
+            ? 'Bài của bạn đã nộp và đang chờ giáo viên chấm điểm.'
+            : 'Bài của bạn đã được chấm xong nhưng kết quả chưa được công bố.'}
+        </div>
+      )}
       {showResult && student.feedback && <div className="alert alert-success"><b>Nhận xét của giáo viên:</b><br />{student.feedback}</div>}
       {showResult && Object.keys(skillScores).length > 0 && (
         <div className="table-container">
@@ -834,7 +869,13 @@ export default function MockExamsPage() {
       {editing && canManage && <MockExamForm initial={editing} onClose={() => setEditing(null)} onSuccess={load} />}
       {detail && (
         <Modal title={isStudent ? `Chi tiết kỳ thi - ${detail.title}` : `Danh sách học viên - ${detail.title}`} size={isStudent ? 'lg' : 'xl'} onClose={() => setDetail(null)}>
-          {isStudent ? <StudentResultPanel detail={detail} student={currentStudent} /> : (
+          {isStudent ? (
+            <StudentResultPanel
+              detail={detail}
+              student={currentStudent}
+              onTakeExam={() => openExamTab(`/${tenantSlug}/student/mock-exams/${detail.id}/take`)}
+            />
+          ) : (
             <div className="table-container">
               <table>
                 <thead>
