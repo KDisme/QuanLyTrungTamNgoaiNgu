@@ -1361,6 +1361,22 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     });
   };
 
+  useEffect(() => {
+    if (mode !== 'mock' || !started) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toUpperCase();
+      if (
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C'].includes(key)) ||
+        ((e.ctrlKey || e.metaKey) && ['U', 'S'].includes(key))
+      ) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mode, started]);
+
   if (loading) return <Loading />;
   if (!exam) return <EmptyState message="Không tìm thấy kỳ thi" />;
 
@@ -1481,22 +1497,6 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       />
     );
   }
-
-  useEffect(() => {
-    if (mode !== 'mock' || !started) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const key = e.key.toUpperCase();
-      if (
-        e.key === 'F12' ||
-        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C'].includes(key)) ||
-        ((e.ctrlKey || e.metaKey) && ['U', 'S'].includes(key))
-      ) {
-        e.preventDefault();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mode, started]);
 
   const isReadingSplit = isVstep && activeSkill === 'Reading';
   const readingPassage = isReadingSplit ? getGroupContent(activeSection?.questions?.[0] || {}) : '';

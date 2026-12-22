@@ -484,16 +484,17 @@ class ExamService {
 
   async _replaceExamSetQuestions(client, tenantId, examSetId, questionIds) {
     await client.query('DELETE FROM exam_set_questions WHERE exam_set_id=$1 AND tenant_id=$2', [examSetId, tenantId]);
-    let order = 1;
-    for (const questionId of questionIds.map(Number).filter(Boolean)) {
-      const q = await client.query('SELECT skill, part, group_key, score FROM exam_questions WHERE id=$1 AND tenant_id=$2', [questionId, tenantId]);
-      if (!q.rows.length) continue;
-      await client.query(
-        `INSERT INTO exam_set_questions (tenant_id, exam_set_id, question_id, order_number, score, section, part, group_key)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
-        [tenantId, examSetId, questionId, order++, q.rows[0].score || 1, q.rows[0].skill, q.rows[0].part, q.rows[0].group_key]
-      );
-    }
+    const validIds = Array.from(new Set(questionIds.map(Number).filter(Boolean)));
+    if (!validIds.length) return;
+    await client.query(
+      `INSERT INTO exam_set_questions (tenant_id, exam_set_id, question_id, order_number, score, section, part, group_key)
+       SELECT $1, $2, q.id, u.ord::int, COALESCE(q.score, 1), q.skill, q.part, q.group_key
+       FROM UNNEST($3::int[]) WITH ORDINALITY AS u(id, ord)
+       JOIN exam_questions q ON q.id = u.id AND q.tenant_id = $1
+       ORDER BY u.ord
+       ON CONFLICT DO NOTHING`,
+      [tenantId, examSetId, validIds]
+    );
   }
 
   async deleteExamSet(tenantId, id) {
