@@ -39,12 +39,14 @@ export const SecureAudio: React.FC<SecureAudioProps> = ({
       setError(null);
       try {
         const token = localStorage.getItem('token');
-        const headers: Record<string, string> = {};
+        const headers: Record<string, string> = {
+          'X-Protected-Audio': '1',
+        };
         if (token) {
           headers['Authorization'] = `Bearer ${token}`;
         }
 
-        const res = await fetch(src, { headers });
+        const res = await fetch(src, { headers, cache: 'no-store' });
         if (!res.ok) {
           if (res.status === 401 || res.status === 403) {
             throw new Error('Không có quyền nghe bản ghi âm này');
@@ -55,9 +57,11 @@ export const SecureAudio: React.FC<SecureAudioProps> = ({
           throw new Error(`Lỗi tải audio (${res.status})`);
         }
 
-        const blob = await res.blob();
+        const mimeType = res.headers.get('X-Audio-Mime') || res.headers.get('Content-Type') || 'audio/mpeg';
+        const buf = await res.arrayBuffer();
         if (isCancelled) return;
 
+        const blob = new Blob([buf], { type: mimeType });
         createdObjectUrl = URL.createObjectURL(blob);
         setBlobUrl(createdObjectUrl);
       } catch (err: any) {
@@ -104,6 +108,8 @@ export const SecureAudio: React.FC<SecureAudioProps> = ({
   return (
     <audio
       controls
+      controlsList="nodownload noplaybackrate"
+      onContextMenu={(e) => e.preventDefault()}
       src={blobUrl}
       className={className}
       style={style}

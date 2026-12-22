@@ -140,51 +140,244 @@ const getAnsweredQuestionIds = (answers: Record<number, any>, recordings: Record
   return ids;
 };
 
+type StrictAudioHandle = {
+  readonly paused: boolean;
+  readonly currentTime: number;
+  readonly duration: number;
+  pause: () => void;
+  play: () => Promise<void>;
+};
+
 function StrictAudioPlayer({ src, audioKey, state, updateState, registerAudio }: {
   src: string;
   audioKey: string;
   state: AudioState;
   updateState: (key: string, patch: Partial<AudioState>) => void;
-  registerAudio: (key: string, el: HTMLAudioElement | null) => void;
+  registerAudio: (key: string, el: StrictAudioHandle | null) => void;
 }) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ctxRef = useRef<AudioContext | null>(null);
+  const bufferRef = useRef<AudioBuffer | null>(null);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playingRef = useRef(false);
+  const endedRef = useRef(!!state.ended);
+  const offsetRef = useRef(state.currentTime || 0);
+  const startedAtCtxRef = useRef(0);
+  const durationRef = useRef(state.duration || 0);
+  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [loadingAudio, setLoadingAudio] = useState(false);
+  const [useFallback, setUseFallback] = useState(false);
+  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  endedRef.current = !!state.ended;
+
+  const getCurrentPosition = useCallback(() => {
+    if (!playingRef.current || !ctxRef.current) return offsetRef.current;
+    const elapsed = ctxRef.current.currentTime - startedAtCtxRef.current;
+    return Math.min(durationRef.current || Infinity, offsetRef.current + Math.max(0, elapsed));
+  }, []);
+
+  const stopTick = useCallback(() => {
+    if (tickRef.current) {
+      clearInterval(tickRef.current);
+      tickRef.current = null;
+    }
+  }, []);
+
+  const pauseInternal = useCallback(() => {
+    if (!playingRef.current) return;
+    const pos = getCurrentPosition();
+    offsetRef.current = pos;
+    playingRef.current = false;
+    stopTick();
+    try {
+      if (sourceRef.current) {
+        sourceRef.current.onended = null;
+        sourceRef.current.stop();
+        sourceRef.current.disconnect();
+        sourceRef.current = null;
+      }
+    } catch {}
+    updateState(audioKey, { playing: false, currentTime: pos, duration: durationRef.current });
+  }, [audioKey, getCurrentPosition, stopTick, updateState]);
+
+  const playRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
-    const el = audioRef.current;
-    if (!el) return;
-    registerAudio(audioKey, el);
-    if (state.currentTime > 0 && Math.abs(el.currentTime - state.currentTime) > 0.5) el.currentTime = state.currentTime;
-    return () => registerAudio(audioKey, null);
-  }, [audioKey, registerAudio]);
+    if (useFallback) return;
+    const handle: StrictAudioHandle = {
+      get paused() { return !playingRef.current; },
+      get currentTime() { return getCurrentPosition(); },
+      get duration() { return durationRef.current; },
+      pause: pauseInternal,
+      play: () => playRef.current(),
+    };
+    registerAudio(audioKey, handle);
+    return () => {
+      registerAudio(audioKey, null);
+    };
+  }, [audioKey, getCurrentPosition, pauseInternal, registerAudio, useFallback]);
+
+  useEffect(() => {
+    let cancelled = false;
+    bufferRef.current = null;
+    offsetRef.current = state.currentTime || 0;
+    playingRef.current = false;
+    stopTick();
+    try {
+      sourceRef.current?.stop();
+      sourceRef.current?.disconnect();
+    } catch {}
+    sourceRef.current = null;
+    setUseFallback(false);
+
+    if (!src) return;
+
+    const loadBuffer = async () => {
+      setLoadingAudio(true);
+      try {
+        const token = localStorage.getItem('token');
+        const headers: Record<string, string> = { 'X-Protected-Audio': '1' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch(src, { headers, cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const arrayBuffer = await res.arrayBuffer();
+        if (cancelled) return;
+
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!Ctx) throw new Error('AudioContext unsupported');
+        const ctx = ctxRef.current || new Ctx();
+        ctxRef.current = ctx;
+        const decoded = await ctx.decodeAudioData(arrayBuffer);
+        if (cancelled) return;
+
+        bufferRef.current = decoded;
+        durationRef.current = decoded.duration || 0;
+        updateState(audioKey, { duration: decoded.duration || 0 });
+      } catch {
+        if (!cancelled) setUseFallback(true);
+      } finally {
+        if (!cancelled) setLoadingAudio(false);
+      }
+    };
+
+    loadBuffer();
+
+    return () => {
+      cancelled = true;
+      stopTick();
+      try {
+        if (sourceRef.current) {
+          sourceRef.current.onended = null;
+          sourceRef.current.stop();
+          sourceRef.current.disconnect();
+          sourceRef.current = null;
+        }
+      } catch {}
+    };
+  }, [src, audioKey]);
+
+  useEffect(() => {
+    return () => {
+      stopTick();
+      ctxRef.current?.close().catch(() => {});
+      ctxRef.current = null;
+    };
+  }, [stopTick]);
 
   const play = async () => {
-    const el = audioRef.current;
-    if (!el || state.ended) return;
+    if (useFallback) {
+      const el = fallbackAudioRef.current;
+      if (!el || state.ended) return;
+      try {
+        if (state.currentTime > 0 && Math.abs(el.currentTime - state.currentTime) > 0.5) el.currentTime = state.currentTime;
+        await el.play();
+        updateState(audioKey, { playing: true, hasStarted: true });
+      } catch {
+        toast.error('Trình duyệt chưa cho phép phát audio. Hãy bấm lại nút phát.');
+      }
+      return;
+    }
+
+    if (playingRef.current || state.ended || loadingAudio) return;
+    const ctx = ctxRef.current;
+    const buffer = bufferRef.current;
+    if (!ctx || !buffer) {
+      toast.error('Audio đang tải, vui lòng thử lại sau giây lát.');
+      return;
+    }
+
     try {
-      if (state.currentTime > 0 && Math.abs(el.currentTime - state.currentTime) > 0.5) el.currentTime = state.currentTime;
-      await el.play();
-      updateState(audioKey, { playing: true, hasStarted: true });
+      if (ctx.state === 'suspended') await ctx.resume();
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+
+      const startOffset = Math.min(Math.max(0, offsetRef.current), buffer.duration);
+      startedAtCtxRef.current = ctx.currentTime;
+      playingRef.current = true;
+      sourceRef.current = source;
+
+      source.onended = () => {
+        if (!playingRef.current) return;
+        playingRef.current = false;
+        stopTick();
+        offsetRef.current = buffer.duration;
+        sourceRef.current = null;
+        updateState(audioKey, {
+          playing: false,
+          ended: true,
+          currentTime: buffer.duration,
+          duration: buffer.duration,
+        });
+      };
+
+      source.start(0, startOffset);
+      updateState(audioKey, { playing: true, hasStarted: true, duration: buffer.duration });
+
+      stopTick();
+      tickRef.current = setInterval(() => {
+        if (!playingRef.current) return;
+        const pos = getCurrentPosition();
+        updateState(audioKey, { currentTime: pos, duration: buffer.duration });
+      }, 250);
     } catch {
+      playingRef.current = false;
       toast.error('Trình duyệt chưa cho phép phát audio. Hãy bấm lại nút phát.');
     }
   };
+  playRef.current = play;
 
   const progress = state.duration ? Math.min(100, (state.currentTime / state.duration) * 100) : 0;
-  const buttonText = state.ended ? 'Đã nghe xong' : state.playing ? 'Đang phát...' : state.hasStarted ? 'Tiếp tục nghe' : 'Phát audio';
+  const buttonText = loadingAudio
+    ? 'Đang tải audio...'
+    : state.ended
+    ? 'Đã nghe xong'
+    : state.playing
+    ? 'Đang phát...'
+    : state.hasStarted
+    ? 'Tiếp tục nghe'
+    : 'Phát audio';
 
   return (
-    <div className="exam-strict-audio">
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        controls={false}
-        onLoadedMetadata={e => updateState(audioKey, { duration: e.currentTarget.duration || 0 })}
-        onTimeUpdate={e => updateState(audioKey, { currentTime: e.currentTarget.currentTime || 0, duration: e.currentTarget.duration || state.duration })}
-        onPause={e => updateState(audioKey, { playing: false, currentTime: e.currentTarget.currentTime || 0 })}
-        onEnded={e => updateState(audioKey, { playing: false, ended: true, currentTime: e.currentTarget.duration || state.currentTime, duration: e.currentTarget.duration || state.duration })}
-      />
-      <button type="button" className="btn btn-primary btn-sm" onClick={play} disabled={state.playing || state.ended}>
+    <div className="exam-strict-audio" onContextMenu={(e) => e.preventDefault()}>
+      {useFallback && (
+        <audio
+          ref={(el) => {
+            fallbackAudioRef.current = el;
+            registerAudio(audioKey, el);
+          }}
+          src={src}
+          preload="metadata"
+          controls={false}
+          controlsList="nodownload noplaybackrate"
+          onContextMenu={(e) => e.preventDefault()}
+          onLoadedMetadata={e => updateState(audioKey, { duration: e.currentTarget.duration || 0 })}
+          onTimeUpdate={e => updateState(audioKey, { currentTime: e.currentTarget.currentTime || 0, duration: e.currentTarget.duration || state.duration })}
+          onPause={e => updateState(audioKey, { playing: false, currentTime: e.currentTarget.currentTime || 0 })}
+          onEnded={e => updateState(audioKey, { playing: false, ended: true, currentTime: e.currentTarget.duration || state.currentTime, duration: e.currentTarget.duration || state.duration })}
+        />
+      )}
+      <button type="button" className="btn btn-primary btn-sm" onClick={play} disabled={loadingAudio || state.playing || state.ended}>
         <Play size={13} /> {buttonText}
       </button>
       <div className="exam-audio-bar" aria-label="audio progress"><span style={{ width: `${progress}%` }} /></div>
@@ -239,7 +432,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const recordingsRef = useRef<Record<number, RecordingState>>({});
-  const audioRefs = useRef<Record<string, HTMLAudioElement>>({});
+  const audioRefs = useRef<Record<string, StrictAudioHandle>>({});
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptId = useRef<number>();
   const draftQueue = useRef(Promise.resolve());
@@ -388,7 +581,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       }
     });
   };
-  const registerAudio = (key: string, el: HTMLAudioElement | null) => {
+  const registerAudio = (key: string, el: StrictAudioHandle | null) => {
     if (el) audioRefs.current[key] = el;
     else delete audioRefs.current[key];
   };
@@ -1090,7 +1283,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
         {showQuestionAudio && (isListeningQuestion(q) && !isPractice ? (
           <StrictAudioPlayer src={audioUrl} audioKey={audioKey} state={audioState} updateState={updateAudioState} registerAudio={registerAudio} />
         ) : (
-          <div className="exam-normal-audio"><audio controls src={audioUrl} /></div>
+          <div className="exam-normal-audio"><SecureAudio src={audioUrl} /></div>
         ))}
         <div className="exam-question-text">{q.question_text || q.topic || 'Chọn đáp án đúng'}</div>
         {speaking ? (
@@ -1161,7 +1354,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
         <section key={key} className="exam-question-group-card">
           <div className="exam-question-head"><Badge variant="gray">Nhóm {groupIndex + 1}</Badge><b>{first.part}</b></div>
           {groupContent && <div className="exam-group-content">{groupContent}</div>}
-          {groupAudio && (isPractice ? <div className="exam-normal-audio"><audio controls src={groupAudio} /></div> : <StrictAudioPlayer src={groupAudio} audioKey={audioKey} state={audioState} updateState={updateAudioState} registerAudio={registerAudio} />)}
+          {groupAudio && (isPractice ? <div className="exam-normal-audio"><SecureAudio src={groupAudio} /></div> : <StrictAudioPlayer src={groupAudio} audioKey={audioKey} state={audioState} updateState={updateAudioState} registerAudio={registerAudio} />)}
           {items.map((q: any, index: number) => renderQuestion(q, index, true, true))}
         </section>
       );
@@ -1289,11 +1482,27 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     );
   }
 
+  useEffect(() => {
+    if (mode !== 'mock' || !started) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toUpperCase();
+      if (
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C'].includes(key)) ||
+        ((e.ctrlKey || e.metaKey) && ['U', 'S'].includes(key))
+      ) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mode, started]);
+
   const isReadingSplit = isVstep && activeSkill === 'Reading';
   const readingPassage = isReadingSplit ? getGroupContent(activeSection?.questions?.[0] || {}) : '';
 
   return (
-    <div className="vstep-exam-page">
+    <div className="vstep-exam-page" onContextMenu={(e) => { if (!isPractice) e.preventDefault(); }}>
       <style>{PAGE_STYLE}</style>
       <div className="exam-topbar">
         <div className="exam-top-left">
@@ -1328,7 +1537,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
               <div className="vstep-listening-paper">
                 <div className="vstep-listening-instruction">{getVstepListeningIntro(activeSection)}</div>
                 {activeSectionAudioUrl ? (isPractice ? (
-                  <div className="exam-part-audio vstep-listening-audio"><audio controls src={activeSectionAudioUrl} /></div>
+                  <div className="exam-part-audio vstep-listening-audio"><SecureAudio src={activeSectionAudioUrl} /></div>
                 ) : (
                   <div className="exam-part-audio vstep-listening-audio"><StrictAudioPlayer src={activeSectionAudioUrl} audioKey={activeSectionAudioKey} state={activeSectionAudioState} updateState={updateAudioState} registerAudio={registerAudio} /></div>
                 )) : <div className="alert alert-warning">Part này chưa có audio chung. Vui lòng upload audio trong form quản lý câu hỏi.</div>}
