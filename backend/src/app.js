@@ -32,10 +32,11 @@ app.get('/uploads/:type/:filename', async (req, res) => {
   }
 
   const token = (req.headers.authorization && req.headers.authorization.split(' ')[1]) || req.query.token;
+  const isAudioFile = /\.(mp3|wav|ogg|m4a|aac|webm|flac)$/i.test(safeFilename);
 
-  if (type === 'recordings') {
-    // N2 FIX: Bản ghi âm — bắt buộc token hợp lệ + kiểm tra quyền theo DB
-    if (!token) return res.status(401).json({ message: 'Yêu cầu đăng nhập để truy cập bản ghi âm' });
+  if (type === 'recordings' || (type === 'exams' && isAudioFile)) {
+    // Bắt buộc token hợp lệ cho bản ghi âm và toàn bộ file âm thanh đề thi
+    if (!token) return res.status(401).json({ message: 'Yêu cầu đăng nhập để truy cập tệp âm thanh' });
     let decoded;
     try {
       decoded = jwt.verify(token, process.env.JWT_SECRET);
@@ -43,9 +44,6 @@ app.get('/uploads/:type/:filename', async (req, res) => {
       return res.status(401).json({ message: 'Token không hợp lệ hoặc đã hết hạn' });
     }
 
-    // Kiểm tra quyền theo DB:
-    // Admin/staff/teacher: được truy cập mọi recording của cùng tenant
-    // Student: chỉ được truy cập recording của chính mình (mock_exam_student thuộc student_id)
     try {
       const pool = require('./config/database');
       const userRes = await pool.query(
@@ -62,37 +60,76 @@ app.get('/uploads/:type/:filename', async (req, res) => {
       const roles = rolesRes.rows.map((r) => r.role_type);
       const isPrivileged = roles.some((r) => ['admin', 'staff', 'teacher'].includes(r));
 
-      // N2 FIX: Kiểm tra file thuộc tenant của người dùng cho mọi vai trò
-      // Student: kiểm tra thêm file thuộc mock_exam_student của chính họ
-      const checkParams = [`%${safeFilename}%`, decoded.tenantId];
-      let sql = `SELECT 1 FROM student_exam_answers a
-                 JOIN mock_exam_students ms ON ms.id = a.mock_exam_student_id
-                 WHERE a.recording_url LIKE $1
-                   AND ms.tenant_id = $2`;
-      if (!isPrivileged) {
-        sql += ` AND ms.student_id = $3`;
-        checkParams.push(decoded.userId);
-      }
-      sql += ` LIMIT 1`;
+      if (type === 'recordings') {
+        const checkParams = [`%${safeFilename}%`, decoded.tenantId];
+        let sql = `SELECT 1 FROM student_exam_answers a
+                   JOIN mock_exam_students ms ON ms.id = a.mock_exam_student_id
+                   WHERE a.recording_url LIKE $1
+                     AND ms.tenant_id = $2`;
+        if (!isPrivileged) {
+          sql += ` AND ms.student_id = $3`;
+          checkParams.push(decoded.userId);
+        }
+        sql += ` LIMIT 1`;
 
-      const ownerCheck = await pool.query(sql, checkParams);
-      if (!ownerCheck.rows.length) {
-        return res.status(403).json({ message: 'Bạn không có quyền truy cập bản ghi âm này' });
+        const ownerCheck = await pool.query(sql, checkParams);
+        if (!ownerCheck.rows.length) {
+          return res.status(403).json({ message: 'Bạn không có quyền truy cập bản ghi âm này' });
+        }
+      } else if (!isPrivileged) {
+        // Học viên chỉ được truy cập file âm thanh của đề thi mà mình được giao
+        const examAudioCheck = await pool.query(
+          `SELECT 1
+           FROM mock_exam_students ms
+           JOIN mock_exams m ON m.id = ms.mock_exam_id AND m.tenant_id = ms.tenant_id
+           JOIN exam_set_questions esq ON esq.exam_set_id = m.exam_set_id AND esq.tenant_id = m.tenant_id
+           JOIN exam_questions q ON q.id = esq.question_id AND q.tenant_id = m.tenant_id
+           LEFT JOIN exam_question_groups g ON g.tenant_id = q.tenant_id AND g.group_key = q.group_key
+           WHERE ms.student_id = $1
+             AND ms.tenant_id = $2
+             AND (q.audio_url LIKE $3 OR g.media::text LIKE $3)
+           LIMIT 1`,
+          [decoded.userId, decoded.tenantId, `%${safeFilename}%`]
+        );
+        if (!examAudioCheck.rows.length) {
+          return res.status(403).json({ message: 'Bạn không có quyền truy cập tệp âm thanh đề thi này' });
+        }
       }
     } catch (err) {
-      console.error('[uploads/recordings] DB check error:', err.message);
+      console.error(`[uploads/${type}] DB check error:`, err.message);
       return res.status(500).json({ message: 'Lỗi kiểm tra quyền truy cập' });
     }
-
-
   } else if (type === 'exams') {
-    // Đề thi (audio/ảnh): xác thực nếu token được truyền
+    // Ảnh đề thi: xác thực nếu token được truyền
     if (token) {
       try {
         jwt.verify(token, process.env.JWT_SECRET);
       } catch (err) {
         return res.status(401).json({ message: 'Token không hợp lệ' });
       }
+    }
+  }
+
+  if (isAudioFile) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.headers['x-protected-audio'] === '1') {
+      const ext = path.extname(safeFilename).toLowerCase();
+      const mimeMap = {
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.ogg': 'audio/ogg',
+        '.m4a': 'audio/mp4',
+        '.aac': 'audio/aac',
+        '.webm': 'audio/webm',
+        '.flac': 'audio/flac',
+      };
+      res.setHeader('X-Audio-Mime', mimeMap[ext] || 'audio/mpeg');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      return fs.createReadStream(filePath).pipe(res);
     }
   }
 
