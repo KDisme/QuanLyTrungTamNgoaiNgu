@@ -230,13 +230,13 @@ function ExamQuestionBankPanel() {
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [deleting, setDeleting] = useState<any>(null);
-  const load = useCallback(async () => { setLoading(true); try { const res = await examQuestionsApi.getAll({ search, formatCode, skill, limit: 500 }); setRows(res.data.questions || []); setTotal(res.data.total || 0); } finally { setLoading(false); } }, [search, formatCode, skill]);
+  const load = useCallback(async () => { setLoading(true); try { const res = await examQuestionsApi.getAll({ search, formatCode, skill, limit: 1000 }); setRows(res.data.questions || []); setTotal(res.data.total || 0); } finally { setLoading(false); } }, [search, formatCode, skill]);
   useEffect(() => { load(); }, [load]);
   const edit = async (q: any) => { const res = await examQuestionsApi.getById(q.id); setEditing(res.data); };
   const del = async () => { await examQuestionsApi.delete(deleting.id); toast.success('Đã xoá câu hỏi'); setDeleting(null); load(); };
   const stat = useMemo(() => rows.reduce((acc: any, q: any) => { acc[q.skill] = (acc[q.skill] || 0) + 1; return acc; }, {}), [rows]);
   return <div>
-    <div className="page-header flex items-center justify-between"><div><h1 className="page-title">Ngân hàng câu hỏi thi thử</h1><p className="page-subtitle">Form nhập liệu TOEIC và VSTEP; hỗ trợ audio/hình ảnh, nhóm câu, split-screen Reading, word count Writing, microphone và countdown Speaking.</p></div>{(canDelete || user?.roles?.includes('staff')) && <ImportVstep onDone={() => {setFormatCode("VSTEP_4_SKILLS"); setSkill(""); setSearch(""); if(formatCode==="VSTEP_4_SKILLS" && !skill && !search) load();}} />}<button className="btn btn-primary" onClick={() => setShowAdd(true)}><Plus size={15} /> Thêm câu hỏi</button></div>
+    <div className="page-header flex items-center justify-between"><div><h1 className="page-title">Ngân hàng câu hỏi thi thử</h1><p className="page-subtitle">Form nhập liệu TOEIC và VSTEP; hỗ trợ audio/hình ảnh, nhóm câu, split-screen Reading, word count Writing, microphone và countdown Speaking.</p></div>{(canDelete || user?.roles?.includes('staff')) && <ImportExamZip onDone={code => {setFormatCode(code); setSkill(""); setSearch(""); if(formatCode===code && !skill && !search) load();}} />}<button className="btn btn-primary" onClick={() => setShowAdd(true)}><Plus size={15} /> Thêm câu hỏi</button></div>
     <div className="stats-grid"><div className="stat-card"><div><div className="stat-value">{total}</div><div className="stat-label">TỔNG CÂU</div></div><BookOpen color="var(--primary)" /></div><div className="stat-card"><div><div className="stat-value">{stat.Listening || 0}</div><div className="stat-label">LISTENING</div></div><Headphones color="var(--primary)" /></div><div className="stat-card"><div><div className="stat-value">{stat.Speaking || 0}</div><div className="stat-label">SPEAKING</div></div><Mic color="var(--primary)" /></div><div className="stat-card"><div><div className="stat-value">{stat.Writing || 0}</div><div className="stat-label">WRITING</div></div><PenLine color="var(--primary)" /></div></div>
     <div className="filter-bar"><div className="search-input"><Search className="search-icon" size={14} /><input className="form-input" placeholder="Tìm câu hỏi, topic, group..." value={search} onChange={e => setSearch(e.target.value)} /></div><select className="form-select" style={{ width: 230 }} value={formatCode} onChange={e => setFormatCode(e.target.value)}>{FORMAT_OPTIONS.map(f => <option key={f.code} value={f.code}>{f.label}</option>)}</select><select className="form-select" style={{ width: 150 }} value={skill} onChange={e => setSkill(e.target.value)}><option value="">Tất cả kỹ năng</option><option>Listening</option><option>Reading</option><option>Speaking</option><option>Writing</option></select></div>
     {loading ? <Loading /> : <div className="table-container"><table><thead><tr><th>Câu hỏi</th><th>Format</th><th>Kỹ năng</th><th>Part</th><th>Media/Timer</th><th>Trạng thái</th><th></th></tr></thead><tbody>{rows.length === 0 ? <tr><td colSpan={7}><EmptyState /></td></tr> : rows.map(q => <tr key={q.id}><td><b>{q.question_text || q.topic || q.group_key || 'Câu hỏi không hiển thị text'}</b><div style={{ color: 'var(--gray-500)', fontSize: 12 }}>{q.topic || (q.group_key ? 'Có nội dung/audio chung' : '')}</div></td><td><Badge variant={q.format_code === 'TOEIC_4_SKILLS' ? 'purple' : 'blue'}>{q.format_code || 'TOEIC_LR'}</Badge></td><td>{q.skill}</td><td>{q.part}</td><td style={{ fontSize: 12 }}>{q.audio_url ? 'Audio ' : ''}{q.image_url ? 'Ảnh ' : ''}{q.prep_seconds ? `Prep ${q.prep_seconds}s ` : ''}{q.response_seconds ? `Record ${q.response_seconds}s` : ''}</td><td><StatusBadge status={q.status} /></td><td><div style={{ display: 'flex', gap: 6 }}><button className="btn btn-secondary btn-sm" onClick={() => edit(q)}><Pencil size={12} /> Sửa</button>{canDelete && <button className="btn btn-danger btn-sm" onClick={() => setDeleting(q)}><Trash2 size={12} /> Xoá</button>}</div></td></tr>)}</tbody></table></div>}
@@ -556,7 +556,7 @@ export default function QuestionBankPage() {
   );
 }
 
-function ImportVstep({onDone}: {onDone: () => void}) {
+function ImportExamZip({onDone}: {onDone: (code:string) => void}) {
   type Preview = {title:string; items:{part:string;text:string}[]};
   const [file,setFile] = useState<File>();
   const [sets,setSets] = useState<Preview[]>([]);
@@ -570,31 +570,33 @@ function ImportVstep({onDone}: {onDone: () => void}) {
     if (selected.size > 80*1024*1024) { setError('ZIP vượt quá 80 MB.'); return; }
     setBusy(true);
     try {
-      const {data} = await examQuestionsApi.importVstep(selected,commit);
+      const {data} = await examQuestionsApi.importExamZip(selected,commit);
       if (!commit) setSets(data.sets);
       else {
         toast.success('Đã nhập ' + data.sets.length + ' bộ đề nháp. Xem tại Bộ đề thi.');
-        setFile(undefined); setSets([]); onDone();
+        setFile(undefined); setSets([]); onDone(data.formatCode);
       }
     } catch(e:any) {
       setError(e.response?.data?.message || 'Không nhận được kết quả. Kiểm tra kết nối và danh sách bộ đề trước khi thử lại.');
     } finally { setBusy(false); }
   }
   return <>
-    <a className="btn btn-secondary" href="/Mau_VSTEP.zip" download>Tải mẫu ZIP</a>
+    <div style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'center'}}>
+    <a href="/Mau_TOEIC.zip" download>Mẫu TOEIC</a>
+    <a href="/Mau_VSTEP.zip" download>Mẫu VSTEP</a>
     <input hidden type="file" ref={input} accept=".zip" onChange={e=>{
       const selected=e.target.files?.[0]; e.target.value='';
       if(selected) void send(selected,false);
     }}/>
-    <button className="btn btn-secondary" disabled={busy} onClick={()=>input.current?.click()}><UploadCloud size={15}/> Import VSTEP (.zip)</button>
-    {file && <Modal title="Nhập bộ đề VSTEP" size="lg" onClose={close} footer={<>
+    <button className="btn btn-secondary" disabled={busy} onClick={()=>input.current?.click()}><UploadCloud size={15}/> Import TOEIC / VSTEP (.zip)</button></div>
+    {file && <Modal title="Nhập bộ đề TOEIC / VSTEP" size="lg" onClose={close} footer={<>
       <button className="btn btn-secondary" disabled={busy} onClick={close}>Đóng</button>
       <button className="btn btn-primary" disabled={busy || !sets.length || !!error} onClick={()=>send(file,true)}>Xác nhận nhập</button>
     </>}>
       <strong>{file.name}</strong>
       {busy && <p role="status">{sets.length ? 'Đang lưu đề…' : 'Đang kiểm tra ZIP…'}</p>}
       {error && <p role="alert" style={{color:'#b42318'}}>{error}</p>}
-      {!!sets.length && <p>Mỗi đề có 35 câu nghe, 40 câu đọc, 2 bài viết và 3 phần nói. Câu hỏi sẽ vào ngân hàng và bộ đề sẽ được lưu nháp.</p>}
+      {!!sets.length && <p>{sets[0].items.length === 200 ? 'TOEIC L&R · 100 câu nghe và 100 câu đọc mỗi đề.' : 'VSTEP · 35 câu nghe, 40 câu đọc, 2 bài viết và 3 phần nói mỗi đề.'} Câu hỏi sẽ vào ngân hàng và bộ đề sẽ được lưu nháp.</p>}
       <div style={{maxHeight:'50vh',overflow:'auto'}}>{sets.map(s=><details key={s.title} style={{padding:'12px 0'}}>
         <summary style={{cursor:'pointer'}}>{s.title} · {s.items.length} mục</summary>
         <ol style={{paddingLeft:30}}>{s.items.map((q,i)=><li key={i} style={{marginTop:10,whiteSpace:'pre-wrap'}}><b>{q.part}</b> · {q.text}</li>)}</ol>

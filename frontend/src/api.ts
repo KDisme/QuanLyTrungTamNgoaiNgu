@@ -173,10 +173,10 @@ export const examQuestionGroupsApi = {
 };
 
 export const examQuestionsApi = {
-  importVstep: (file: File, commit: boolean) => {
+  importExamZip: (file: File, commit: boolean) => {
     const body = new FormData();
     body.append('file', file);
-    return api.post('/exam-import/vstep', body, { params: { commit: commit ? 1 : 0 }, timeout: 180000 });
+    return api.post('/exam-import/zip', body, { params: { commit: commit ? 1 : 0 }, timeout: 180000 });
   },
   getAll: (params?: object) => api.get('/exam-questions', { params }),
   getById: (id: number) => api.get(`/exam-questions/${id}`),
