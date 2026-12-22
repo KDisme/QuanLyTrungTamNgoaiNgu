@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import { usersApi, classesApi, attendanceApi, feesApi } from '../../api';
+import { usersApi, classesApi, attendanceApi /* , feesApi */ } from '../../api';
 import { Avatar, StatusBadge, Loading, Tabs, EmptyState } from '../../components/common';
 
 export default function StudentDetailPage() {
@@ -14,7 +14,7 @@ export default function StudentDetailPage() {
   const [activeTab, setActiveTab] = useState('info');
   const [classes, setClasses] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
-  const [fees, setFees] = useState<any[]>([]);
+  // const [fees, setFees] = useState<any[]>([]);
 
   useEffect(() => {
     setLoading(true);
@@ -28,7 +28,7 @@ export default function StudentDetailPage() {
     if (!id) return;
     classesApi.getByStudent(parseInt(id)).then((res) => setClasses(res.data)).catch(() => setClasses([]));
     attendanceApi.getStudentAttendance(parseInt(id)).then((res) => setAttendance(res.data)).catch(() => setAttendance([]));
-    feesApi.getStudentCollections(parseInt(id)).then((res) => setFees(res.data)).catch(() => setFees([]));
+    // feesApi.getStudentCollections(parseInt(id)).then((res) => setFees(res.data)).catch(() => setFees([]));
   }, [id]);
 
   if (loading) return <Loading />;
@@ -42,7 +42,7 @@ export default function StudentDetailPage() {
     { id: 'info', label: 'Thông tin' },
     { id: 'classes', label: 'Lớp học', count: classes.length },
     { id: 'attendance', label: 'Điểm danh', count: attendance.length },
-    { id: 'fees', label: 'Đợt thu', count: fees.length },
+    // { id: 'fees', label: 'Đợt thu', count: fees.length },
   ];
 
   return (
@@ -156,7 +156,7 @@ export default function StudentDetailPage() {
         </div>
       )}
 
-      {activeTab === 'fees' && (
+      {/* {activeTab === 'fees' && (
         <div className="card" style={{ padding: 0 }}>
           <div className="table-container">
             <table>
@@ -176,7 +176,7 @@ export default function StudentDetailPage() {
             </table>
           </div>
         </div>
-      )}
+      )} */}
     </div>
   );
 }

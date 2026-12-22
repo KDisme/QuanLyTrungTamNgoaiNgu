@@ -254,7 +254,14 @@ function StudentResultPanel({ detail, student }: { detail: any; student: any }) 
   );
 }
 
-function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; student: any; onClose: () => void; onSuccess: () => void }) {
+function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regrading }: {
+  detail: any;
+  student: any;
+  onClose: () => void;
+  onSuccess: () => void;
+  onRegrade?: () => void;
+  regrading: boolean;
+}) {
   const questions = useMemo(() => (detail?.questions || [])
     .filter(isManualQuestion)
     .sort((a: any, b: any) => Number(isWritingQuestion(b)) - Number(isWritingQuestion(a))), [detail]);
@@ -342,7 +349,19 @@ function GradingModal({ detail, student, onClose, onSuccess }: { detail: any; st
   };
 
   return (
-    <Modal title={`Chấm bài - ${student?.full_name || ''}`} size="lg" onClose={onClose} footer={<><button className="btn btn-secondary" onClick={onClose}>Đóng</button><button className="btn btn-primary" onClick={save} disabled={saving}><Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu điểm'}</button></>}>
+    <Modal title={`Chấm bài - ${student?.full_name || ''}`} size="lg" onClose={onClose} footer={
+      <>
+        {onRegrade && (
+          <button className="btn btn-secondary" onClick={onRegrade} disabled={saving || regrading}>
+            <RotateCcw size={14} /> {regrading ? 'Đang gửi yêu cầu...' : 'Chấm lại AI'}
+          </button>
+        )}
+        <button className="btn btn-secondary" onClick={onClose}>Đóng</button>
+        <button className="btn btn-primary" onClick={save} disabled={saving || regrading}>
+          <Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu điểm'}
+        </button>
+      </>
+    }>
       <div style={{ display: 'grid', gap: 14 }}>
         <div className="alert alert-info"><Bot size={16} /> Điểm AI là bản nháp. Teacher/Admin cần kiểm tra từng tiêu chí và bấm Lưu duyệt trước khi công bố.</div>
         <div className="grid-2">
@@ -504,7 +523,7 @@ export default function MockExamsPage() {
   const refreshDetail = async () => {
     if (!detail?.id) return;
     const res = await mockExamsApi.getById(detail.id);
-    setDetail(res.data);
+    setDetail((current: any) => current?.id === detail.id ? res.data : current);
     await load();
   };
 
@@ -540,17 +559,29 @@ export default function MockExamsPage() {
     }
   };
 
-  const runAiGrading = async (student: any) => {
-    if (!student?.id) return;
-    if (!window.confirm(detail?.writingOnly ? 'Chạy AI chấm Writing? Giáo viên chấm Speaking thủ công.' : 'Chạy AI chấm Writing và Speaking cho bài này? Kết quả mới sẽ được lưu thành một lần chấm riêng.')) return;
+  const runAiGrading = async (student: any, reviewRunId?: string) => {
+    if (!student?.id || runningAiFor !== null) return;
+    const scope = detail?.writingOnly ? 'Writing' : 'Writing và Speaking';
+    const prompt = reviewRunId
+      ? `Chấm lại ${scope} bằng AI? Nội dung duyệt chưa lưu trong cửa sổ này sẽ bị bỏ.`
+      : detail?.writingOnly ? 'Chạy AI chấm Writing? Giáo viên chấm Speaking thủ công.' : 'Chạy AI chấm Writing và Speaking cho bài này? Kết quả mới sẽ được lưu thành một lần chấm riêng.';
+    if (!window.confirm(prompt)) return;
     setRunningAiFor(student.id);
     try {
-      await mockExamsApi.runAiGrading(student.id);
+      await mockExamsApi.runAiGrading(student.id, reviewRunId);
+      if (reviewRunId) setGradingStudent((current: any) => current === student ? null : current);
+      setDetail((current: any) => current?.id === detail?.id ? {
+        ...current,
+        students: current.students.map((s: any) => s.id === student.id ? { ...s, grading_status: 'pending_ai' } : s),
+      } : current);
       toast.success('Đã nhận yêu cầu. Kết quả sẽ tự cập nhật.');
-      await refreshDetail();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'AI chưa thể chấm bài');
-      await refreshDetail();
+      try {
+        await refreshDetail();
+      } catch {
+        toast.error('Chưa cập nhật được trạng thái chấm.');
+      }
     } finally {
       setRunningAiFor(null);
     }
@@ -718,7 +749,7 @@ export default function MockExamsPage() {
                         <td>{gradingStatus ? <Badge variant={gradingStatus === 'published' ? 'green' : gradingStatus === 'ai_failed' ? 'red' : gradingStatus === 'reviewed' ? 'blue' : 'orange'}>{gradingStatusLabel(gradingStatus)}</Badge> : '-'}</td>
                         <td>{canGradeStudent ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           {detail?.aiEnabled !== false && detail?.format_code === 'VSTEP_4_SKILLS' && ['pending_manual', 'ai_failed', 'reviewed', 'published'].includes(gradingStatus) && (
-                            <button className="btn btn-secondary btn-sm" disabled={runningAiFor === s.id} onClick={() => runAiGrading(s)}>
+                            <button className="btn btn-secondary btn-sm" disabled={runningAiFor !== null} onClick={() => runAiGrading(s)}>
                               {gradingStatus === 'ai_failed' ? <RotateCcw size={12} /> : <Bot size={12} />} {runningAiFor === s.id ? 'AI đang chấm...' : gradingStatus === 'ai_failed' ? 'Thử lại AI' : 'Chấm AI'}
                             </button>
                           )}
@@ -742,7 +773,19 @@ export default function MockExamsPage() {
           )}
         </Modal>
       )}
-      {gradingStudent && detail && <GradingModal detail={detail} student={gradingStudent} onClose={() => setGradingStudent(null)} onSuccess={refreshDetail} />}
+      {gradingStudent && detail && (
+        <GradingModal
+          detail={detail}
+          student={gradingStudent}
+          onClose={() => setGradingStudent(null)}
+          onSuccess={refreshDetail}
+          regrading={runningAiFor !== null}
+          onRegrade={canGrade && detail.aiEnabled !== false && detail.format_code === 'VSTEP_4_SKILLS' &&
+            gradingStudent.grading_status === 'ai_graded' && gradingStudent.ai_grading_run?.id
+            ? () => runAiGrading(gradingStudent, String(gradingStudent.ai_grading_run.id))
+            : undefined}
+        />
+      )}
       {gradingHistory && <Modal title={`Lịch sử chấm - ${gradingHistory.student?.full_name || ''}`} size="lg" onClose={() => setGradingHistory(null)}>
         <div className="table-container"><table><thead><tr><th>Lần</th><th>Nguồn</th><th>Trạng thái</th><th>Model và điểm</th><th>Người duyệt</th><th>Thời gian / lỗi</th></tr></thead><tbody>
           {gradingHistory.runs.length ? gradingHistory.runs.map((run: any, index: number) => <tr key={run.id}>

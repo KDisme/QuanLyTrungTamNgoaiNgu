@@ -436,13 +436,13 @@ class AiGradingService {
     );
   }
 
-  async createRun(tenantId, mockExamStudentId, requestedBy = null, triggerType = 'automatic', transaction = null) {
+  async createRun(tenantId, mockExamStudentId, requestedBy = null, triggerType = 'automatic', transaction = null, reviewRunId = null) {
     if (!this.getConfig().enabled) throw Object.assign(new Error('Chưa cấu hình chấm AI'), { status: 503 });
     const client = transaction || await pool.connect();
     try {
       if (!transaction) await client.query('BEGIN');
       const attempt = await client.query(
-        `SELECT sea.id, sea.status, es.format_code
+        `SELECT sea.id, sea.status, ms.grading_status, es.format_code
          FROM student_exam_attempts sea
          JOIN mock_exam_students ms ON ms.id=sea.mock_exam_student_id AND ms.tenant_id=sea.tenant_id
          JOIN mock_exams me ON me.id=ms.mock_exam_id AND me.tenant_id=ms.tenant_id
@@ -456,14 +456,20 @@ class AiGradingService {
         throw Object.assign(new Error('Chức năng chấm AI hiện chỉ áp dụng cho VSTEP bốn kỹ năng'), { status: 400 });
       }
       const attemptId = attempt.rows[0].id;
-      await this._ensureManualAnswers(client, tenantId, mockExamStudentId, attemptId);
       const previous = await client.query(
         `SELECT id, status FROM exam_grading_runs WHERE tenant_id=$1 AND attempt_id=$2 ORDER BY id DESC LIMIT 1`,
         [tenantId, attemptId]
       );
+      if (reviewRunId != null && (
+        attempt.rows[0].grading_status !== 'ai_graded' || previous.rows[0]?.status !== 'ai_graded' ||
+        String(previous.rows[0].id) !== String(reviewRunId)
+      )) {
+        throw Object.assign(new Error('Bản chấm AI đã thay đổi. Vui lòng mở lại bài chấm để xem trạng thái mới nhất.'), { status: 409 });
+      }
       if (['queued', 'processing'].includes(previous.rows[0]?.status)) {
         throw Object.assign(new Error('Bài này đang được AI xử lý, vui lòng đợi hoàn tất'), { status: 409 });
       }
+      await this._ensureManualAnswers(client, tenantId, mockExamStudentId, attemptId);
       const inserted = await client.query(
         `INSERT INTO exam_grading_runs
          (tenant_id,mock_exam_student_id,attempt_id,supersedes_run_id,trigger_type,status,provider,grading_model,transcription_model,prompt_version,rubric_snapshot,requested_by)

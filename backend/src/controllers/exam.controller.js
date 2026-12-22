@@ -48,7 +48,9 @@ class ExamController {
         req.tenant.id,
         parseInt(req.params.mockExamStudentId),
         req.user?.id,
-        'retry'
+        'retry',
+        null,
+        req.body?.reviewRunId
       );
       aiGradingService.schedule(req.tenant.id, run.id);
       res.status(202).json({ runId: run.id, status: 'queued' });
