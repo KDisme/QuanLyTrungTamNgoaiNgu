@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { EmptyState } from '../../components/common';
+import { EmptyState, SecureAudio } from '../../components/common';
 
 type FilterType = 'all' | 'wrong' | 'blank';
 
@@ -233,7 +233,7 @@ export default function ObjectiveSkillReviewPanel({
 
             {audioSrc && (
               <div style={{ background: 'var(--gray-50)', padding: 8, borderRadius: 8, border: '1px solid var(--gray-200)' }}>
-                <audio controls src={audioSrc} style={{ width: '100%' }} />
+                <SecureAudio src={audioSrc} style={{ width: '100%' }} />
               </div>
             )}
 

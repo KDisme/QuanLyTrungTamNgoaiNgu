@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { ArrowLeft, CheckCircle2, Mic, Pause, Play, RotateCcw, Save, Send, Square } from 'lucide-react';
 import { mockExamsApi } from '../../api';
 import { useAuth } from '../../hooks/useAuth';
-import { Badge, EmptyState, Loading, SecureAudio } from '../../components/common';
+import { Badge, EmptyState, Loading, Modal, SecureAudio } from '../../components/common';
 import { clearChunks, loadChunks, saveChunk } from '../../utils/recordingBackup';
 import ExamPreCheckLobby from './ExamPreCheckLobby';
 
@@ -400,6 +400,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
   const [exam, setExam] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [answers, setAnswers] = useState<Record<number, any>>({});
   const [recordings, setRecordings] = useState<Record<number, RecordingState>>({});
@@ -1130,8 +1131,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     goToMockExamsList();
   };
 
-  // auto = true: hết giờ thì tự nộp, không hỏi xác nhận và vẫn nộp dù chưa trả lời câu nào.
-  const submit = async (auto = false) => {
+  const executeSubmit = async (auto = false) => {
     if (submitting || submittedRef.current) return;
     if (!studentRow?.id) return toast.error('Không tìm thấy phiếu thi của bạn');
     if (!canSubmit) return toast.error('Kỳ thi chưa mở hoặc bạn không thể nộp bài');
@@ -1139,13 +1139,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
       if (!auto) return toast.error('Bạn đang ghi âm. Hãy dừng ghi âm trước khi nộp bài.');
       stopRecording();
     }
-    if (!auto) {
-      const missing = answerableQuestions.filter((q: any) => !answeredIds.has(Number(q.id))).length;
-      const okMissing = missing ? window.confirm(`Bạn còn ${missing} câu/bài chưa hoàn thành. Bạn vẫn muốn nộp bài?`) : true;
-      if (!okMissing) return;
-      const ok = window.confirm('Bạn chắc chắn muốn nộp bài? Sau khi nộp, hệ thống sẽ ghi nhận lần làm bài này.');
-      if (!ok) return;
-    }
+    setShowSubmitModal(false);
     pauseAllAudio();
     setSubmitting(true);
     try {
@@ -1165,6 +1159,72 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     } finally {
       setSubmitting(false);
     }
+  };
+
+  // auto = true: hết giờ thì tự nộp, không hỏi xác nhận và vẫn nộp dù chưa trả lời câu nào.
+  const submit = async (auto = false) => {
+    if (submitting || submittedRef.current) return;
+    if (!studentRow?.id) return toast.error('Không tìm thấy phiếu thi của bạn');
+    if (!canSubmit) return toast.error('Kỳ thi chưa mở hoặc bạn không thể nộp bài');
+    if (recordingQuestionRef.current) {
+      if (!auto) return toast.error('Bạn đang ghi âm. Hãy dừng ghi âm trước khi nộp bài.');
+      stopRecording();
+    }
+    if (!auto) {
+      setShowSubmitModal(true);
+      return;
+    }
+    await executeSubmit(true);
+  };
+
+  const unansweredBySection = useMemo(() => {
+    const answerableSet = new Set(answerableQuestions.map((q: any) => Number(q.id)));
+    const groups: {
+      sectionKey: string;
+      skill: string;
+      part: string;
+      locked: boolean;
+      items: { id: number; globalIndex: number }[];
+    }[] = [];
+
+    sections.forEach((sec: any) => {
+      const skillIndex = getSkillIndex(sec.skill);
+      const locked = mode === 'mock' && isOneWay && skillIndex !== activeSkillIndex;
+      const missingItems = (sec.questions || [])
+        .filter((q: any) => answerableSet.has(Number(q.id)) && !answeredIds.has(Number(q.id)))
+        .map((q: any) => ({
+          id: Number(q.id),
+          globalIndex: questions.findIndex((item: any) => item.id === q.id) + 1,
+        }));
+      if (missingItems.length) {
+        groups.push({
+          sectionKey: sec.key,
+          skill: sec.skill,
+          part: sec.part,
+          locked,
+          items: missingItems,
+        });
+      }
+    });
+    return groups;
+  }, [sections, answerableQuestions, answeredIds, questions, mode, isOneWay, activeSkillIndex]);
+
+  const totalMissingCount = useMemo(
+    () => unansweredBySection.reduce((sum, g) => sum + g.items.length, 0),
+    [unansweredBySection]
+  );
+
+  const jumpToQuestion = (sectionKey: string, questionId: number) => {
+    setShowSubmitModal(false);
+    if (sectionKey !== activeSectionKey) {
+      switchSection(sectionKey);
+    }
+    setTimeout(() => {
+      const el = document.getElementById(`exam-q-${questionId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
   };
 
 
@@ -1270,7 +1330,7 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
     const minWords = Number(q.min_words || q.minWords || 0);
 
     return (
-      <section key={q.id} className="exam-question">
+      <section key={q.id} id={`exam-q-${q.id}`} className="exam-question">
         <div className="exam-question-head">
           <Badge variant="gray">Question {globalIndex || sectionIndex + 1}</Badge>
           <Badge variant={q.skill === 'Listening' ? 'blue' : q.skill === 'Reading' ? 'green' : q.skill === 'Speaking' ? 'purple' : 'orange'}>{q.skill}</Badge>
@@ -1593,6 +1653,72 @@ export default function StudentMockExamTakePage({ mode = 'mock' }: { mode?: Page
         })}
         {!isPractice && <button className="btn btn-primary" onClick={() => submit()} disabled={!canSubmit || submitting}><Send size={14} /> Nộp bài</button>}
       </nav>
+
+      {showSubmitModal && (
+        <Modal
+          title={totalMissingCount > 0 ? `Cảnh báo: Còn ${totalMissingCount} câu chưa làm` : 'Xác nhận nộp bài'}
+          size="lg"
+          onClose={() => setShowSubmitModal(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowSubmitModal(false)} disabled={submitting}>
+                Quay lại làm tiếp
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => executeSubmit(false)} disabled={submitting}>
+                <Send size={14} /> {totalMissingCount > 0 ? 'Vẫn nộp bài' : 'Xác nhận nộp bài'}
+              </button>
+            </>
+          }
+        >
+          {totalMissingCount === 0 ? (
+            <div style={{ fontSize: 14, color: 'var(--gray-700)' }}>
+              Bạn đã hoàn thành tất cả <b>{answerableQuestions.length}</b> câu hỏi. Sau khi nộp, hệ thống sẽ ghi nhận lần làm bài này.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: 12 }}>
+              <div className="alert alert-warning" style={{ margin: 0 }}>
+                Bạn còn <b>{totalMissingCount}</b> câu/bài chưa trả lời. Bấm vào số câu bên dưới để nhảy tới vị trí câu đó kiểm tra lại.
+              </div>
+              <div style={{ display: 'grid', gap: 10, maxHeight: 360, overflowY: 'auto' }}>
+                {unansweredBySection.map((group) => (
+                  <div key={group.sectionKey} style={{ border: '1px solid var(--gray-200)', borderRadius: 10, padding: 12, background: '#fff' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ fontWeight: 700, fontSize: 14 }}>
+                        {group.skill} · {group.part}
+                      </div>
+                      <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                        Chưa làm {group.items.length} câu{group.locked ? ' (đã khóa chuyển kỹ năng)' : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {group.items.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={group.locked}
+                          onClick={() => jumpToQuestion(group.sectionKey, item.id)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: 8,
+                            fontSize: 12,
+                            fontWeight: 700,
+                            border: '1px solid #fca5a5',
+                            background: group.locked ? '#f1f5f9' : '#fee2e2',
+                            color: group.locked ? '#64748b' : '#991b1b',
+                            cursor: group.locked ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          Câu {item.globalIndex}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }
