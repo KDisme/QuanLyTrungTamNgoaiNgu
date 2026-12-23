@@ -19,12 +19,14 @@ export default function ObjectiveSkillReviewPanel({
   questions,
   answersByQuestion,
   score10,
+  etsScore,
   isVstep,
 }: {
   skill: 'Listening' | 'Reading';
   questions: any[];
   answersByQuestion: Map<number, any>;
   score10?: number | null;
+  etsScore?: number | null;
   isVstep: boolean;
 }) {
   const [filter, setFilter] = useState<FilterType>('all');
@@ -98,7 +100,11 @@ export default function ObjectiveSkillReviewPanel({
           <div style={{ fontWeight: 700, fontSize: 16 }}>
             {skillLabel}:{' '}
             <span style={{ color: 'var(--primary)' }}>
-              {isVstep && score10 != null ? `${score10} / 10` : `${counts.correct} / ${counts.total} câu đúng`}
+              {isVstep && score10 != null
+                ? `${score10} / 10`
+                : etsScore != null
+                ? `${etsScore} / 495 (${counts.correct}/${counts.total} câu đúng)`
+                : `${counts.correct} / ${counts.total} câu đúng`}
             </span>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

@@ -5,7 +5,7 @@ const activityLogService = require('./activityLog.service');
 const { validateReviews } = require('./gradingValidation');
 const aiGradingService = require('./aiGrading.service');
 const notificationService = require('./notification.service');
-const { calculateWritingScore, calculateSpeakingScore, calculateVstepOverall } = require('./examScoring');
+const { calculateWritingScore, calculateSpeakingScore, calculateVstepOverall, calculateToeicSkillScore } = require('./examScoring');
 const { assertBelongsToTenant, assertSingleBelongsToTenant } = require('../utils/tenantGuard');
 const { applyExamShuffle } = require('../utils/examShuffle');
 
@@ -1144,6 +1144,26 @@ class ExamService {
         });
         const scores = ['Listening','Reading'].map(k => skillBreakdown[k]?.score10).filter(v => typeof v === 'number');
         totalScore = scores.length ? roundToHalf(scores.reduce((a,b)=>a+b,0) / scores.length) : 0;
+      } else if (fmt.examType === 'TOEIC') {
+        const skillRows = await client.query(
+          `SELECT q.skill, COUNT(*) AS total, COUNT(*) FILTER (WHERE a.is_correct = TRUE) AS correct
+           FROM exam_set_questions esq
+           JOIN mock_exams m ON m.exam_set_id=esq.exam_set_id
+           JOIN mock_exam_students ms ON ms.mock_exam_id=m.id
+           JOIN exam_questions q ON q.id=esq.question_id
+           LEFT JOIN student_exam_answers a ON a.question_id=q.id AND a.attempt_id=$1
+           WHERE ms.id=$2 AND esq.tenant_id=$3 AND q.skill IN ('Listening','Reading')
+           GROUP BY q.skill`,
+          [attemptId, mockExamStudentId, tenantId]
+        );
+        skillRows.rows.forEach((r) => {
+          const total = Number(r.total || 0);
+          const correct = Number(r.correct || 0);
+          const etsScore = calculateToeicSkillScore(r.skill, correct, total);
+          objectiveScore += etsScore;
+          skillBreakdown[r.skill] = { correct, total, score: etsScore };
+        });
+        totalScore = objectiveScore;
       } else {
         const obj = await client.query(`SELECT COALESCE(SUM(score),0) AS score FROM student_exam_answers WHERE tenant_id=$1 AND attempt_id=$2 AND is_correct IS NOT NULL`, [tenantId, attemptId]);
         objectiveScore = Number(obj.rows[0]?.score || 0);

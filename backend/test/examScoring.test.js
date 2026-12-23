@@ -1,24 +1,39 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { roundToHalf, calculateWritingScore, calculateSpeakingScore, calculateVstepOverall } = require('../src/services/examScoring');
+const {
+  TOEIC_LISTENING_SCALE,
+  TOEIC_READING_SCALE,
+  calculateToeicSkillScore,
+  calculateToeicOverall,
+} = require('../src/services/examScoring');
 
-test('rounds VSTEP scores to the nearest 0.5', () => {
-  assert.equal(roundToHalf(6.24), 6);
-  assert.equal(roundToHalf(6.25), 6.5);
-  assert.equal(roundToHalf(8.76), 9);
+test('ETS TOEIC lookup tables have 101 entries (0..100) in 5-point increments from 5 to 495', () => {
+  assert.equal(TOEIC_LISTENING_SCALE.length, 101);
+  assert.equal(TOEIC_READING_SCALE.length, 101);
+  assert.equal(TOEIC_LISTENING_SCALE[0], 5);
+  assert.equal(TOEIC_LISTENING_SCALE[100], 495);
+  assert.equal(TOEIC_READING_SCALE[0], 5);
+  assert.equal(TOEIC_READING_SCALE[100], 495);
+
+  for (let i = 1; i <= 100; i += 1) {
+    assert.ok(TOEIC_LISTENING_SCALE[i] >= TOEIC_LISTENING_SCALE[i - 1]);
+    assert.ok(TOEIC_READING_SCALE[i] >= TOEIC_READING_SCALE[i - 1]);
+    assert.equal(TOEIC_LISTENING_SCALE[i] % 5, 0);
+    assert.equal(TOEIC_READING_SCALE[i] % 5, 0);
+  }
 });
 
-test('weights Writing Task 1 at one third and Task 2 at two thirds', () => {
-  assert.deepEqual(calculateWritingScore([
-    { part: 'Writing Task 1', score: 6 },
-    { part: 'Writing Task 2', score: 9 },
-  ]), { score10: 8, task1Score: 6, task2Score: 9 });
-});
+test('calculateToeicSkillScore and calculateToeicOverall compute ETS scaled scores', () => {
+  assert.equal(calculateToeicSkillScore('Listening', 0, 100), 5);
+  assert.equal(calculateToeicSkillScore('Listening', 100, 100), 495);
+  assert.equal(calculateToeicSkillScore('Reading', 0, 100), 5);
+  assert.equal(calculateToeicSkillScore('Reading', 100, 100), 495);
+  // Proportional scaling when mini-test has fewer than 100 questions
+  assert.equal(calculateToeicSkillScore('Listening', 50, 50), 495);
 
-test('averages Speaking parts and calculates four-skill overall', () => {
-  assert.deepEqual(calculateSpeakingScore([{ score: 6 }, { score: 7 }, { score: 8 }]), { score10: 7 });
-  assert.equal(calculateVstepOverall({
-    Listening: { score10: 7 }, Reading: { score10: 8 }, Writing: { score10: 8 }, Speaking: { score10: 7 },
-  }), 7.5);
-  assert.equal(calculateVstepOverall({ Listening: { score10: 7 } }), null);
+  const total = calculateToeicOverall({
+    Listening: { score: calculateToeicSkillScore('Listening', 70, 100) },
+    Reading: { score: calculateToeicSkillScore('Reading', 65, 100) },
+  });
+  assert.equal(total, 330 + 285);
 });

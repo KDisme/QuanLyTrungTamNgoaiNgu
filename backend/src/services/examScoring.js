@@ -38,4 +38,57 @@ function calculateVstepOverall(skillScores = {}) {
   return roundToHalf(values.reduce((sum, value) => sum + value, 0) / values.length);
 }
 
-module.exports = { roundToHalf, calculateWritingScore, calculateSpeakingScore, calculateVstepOverall };
+// Standard ETS TOEIC Listening & Reading conversion tables (raw 0..100 -> scaled 5..495)
+const TOEIC_LISTENING_SCALE = [
+  5, 5, 5, 5, 5, 5, 5, 10, 15, 20,
+  25, 30, 35, 40, 45, 50, 55, 60, 65, 70,
+  75, 80, 85, 90, 95, 100, 105, 110, 115, 120,
+  125, 130, 135, 140, 145, 150, 155, 160, 165, 170,
+  175, 180, 185, 190, 195, 200, 205, 210, 215, 220,
+  225, 230, 235, 240, 245, 250, 255, 260, 265, 275,
+  280, 285, 290, 295, 300, 305, 310, 315, 320, 325,
+  330, 335, 340, 345, 355, 360, 365, 370, 375, 385,
+  390, 395, 400, 405, 415, 420, 425, 430, 440, 445,
+  450, 460, 465, 470, 475, 480, 485, 490, 495, 495,
+  495,
+];
+
+const TOEIC_READING_SCALE = [
+  5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+  10, 15, 20, 25, 30, 35, 40, 45, 50, 55,
+  60, 65, 70, 75, 80, 85, 90, 95, 100, 105,
+  110, 115, 120, 125, 130, 135, 140, 145, 150, 155,
+  160, 165, 170, 175, 180, 185, 190, 195, 200, 205,
+  210, 215, 220, 225, 230, 235, 240, 245, 250, 255,
+  260, 265, 270, 275, 280, 285, 290, 295, 300, 305,
+  310, 315, 320, 325, 330, 335, 340, 345, 350, 355,
+  360, 365, 370, 375, 380, 385, 390, 395, 405, 410,
+  420, 425, 435, 445, 455, 465, 475, 485, 490, 495,
+  495,
+];
+
+function calculateToeicSkillScore(skill, correct = 0, total = 100) {
+  const safeTotal = Number(total || 0);
+  if (safeTotal <= 0) return 0;
+  const normalized = Math.max(0, Math.min(100, Math.round((Number(correct || 0) / safeTotal) * 100)));
+  if (skill === 'Listening') return TOEIC_LISTENING_SCALE[normalized];
+  if (skill === 'Reading') return TOEIC_READING_SCALE[normalized];
+  return 0;
+}
+
+function calculateToeicOverall(skillScores = {}) {
+  const listening = Number(skillScores?.Listening?.score || 0);
+  const reading = Number(skillScores?.Reading?.score || 0);
+  return listening + reading;
+}
+
+module.exports = {
+  roundToHalf,
+  calculateWritingScore,
+  calculateSpeakingScore,
+  calculateVstepOverall,
+  TOEIC_LISTENING_SCALE,
+  TOEIC_READING_SCALE,
+  calculateToeicSkillScore,
+  calculateToeicOverall,
+};

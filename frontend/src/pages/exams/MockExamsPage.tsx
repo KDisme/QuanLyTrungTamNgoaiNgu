@@ -6,6 +6,7 @@ import { Badge, ConfirmDialog, EmptyState, Loading, Modal, StatusBadge, SecureAu
 import { useAuth } from '../../hooks/useAuth';
 
 const isVstepExam = (exam: any) => exam?.exam_type === 'VSTEP' || String(exam?.format_code || '').toUpperCase().startsWith('VSTEP');
+const isToeicExam = (exam: any) => exam?.exam_type === 'TOEIC' || String(exam?.format_code || '').toUpperCase().startsWith('TOEIC');
 
 import { reviewPreview } from './reviewPreview';
 import ObjectiveSkillReviewPanel from './ObjectiveSkillReviewPanel';
@@ -184,6 +185,7 @@ function MockExamForm({ initial, onClose, onSuccess }: { initial?: any; onClose:
 
 function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; student: any; onTakeExam?: () => void }) {
   const isVstep = isVstepExam(detail);
+  const isToeic = isToeicExam(detail);
   const skillScores = student?.skill_score_breakdown || {};
   const isSubmittedOrGraded = ['submitted', 'graded'].includes(student?.status);
   const showResult = detail?.show_result !== false && student?.status === 'graded' && (!!student?.published_at || student?.grading_status === 'not_required');
@@ -226,13 +228,21 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
       key: 'Listening' as const,
       label: 'Nghe',
       sub: `${countCorrect(listeningQuestions)}/${listeningQuestions.length} câu đúng`,
-      value: isVstep ? (skillScores.Listening?.score10 ?? '-') : `${countCorrect(listeningQuestions)}/${listeningQuestions.length}`,
+      value: isVstep
+        ? (skillScores.Listening?.score10 ?? '-')
+        : (isToeic && skillScores.Listening?.score != null
+          ? `${skillScores.Listening.score}/495`
+          : `${countCorrect(listeningQuestions)}/${listeningQuestions.length}`),
     }] : []),
     ...(readingQuestions.length ? [{
       key: 'Reading' as const,
       label: 'Đọc',
       sub: `${countCorrect(readingQuestions)}/${readingQuestions.length} câu đúng`,
-      value: isVstep ? (skillScores.Reading?.score10 ?? '-') : `${countCorrect(readingQuestions)}/${readingQuestions.length}`,
+      value: isVstep
+        ? (skillScores.Reading?.score10 ?? '-')
+        : (isToeic && skillScores.Reading?.score != null
+          ? `${skillScores.Reading.score}/495`
+          : `${countCorrect(readingQuestions)}/${readingQuestions.length}`),
     }] : []),
     ...(writingQuestions.length ? [{
       key: 'Writing' as const,
@@ -280,8 +290,8 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="grid-2">
         {/* #3: Only show objective_score when results are published */}
-        <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep && totalObjectiveQuestions ? `${student.objective_score ?? 0}/${totalObjectiveQuestions}` : (student.objective_score ?? 0)) : '-'}</div><div className="stat-label">{isVstep ? 'TRẮC NGHIỆM (NGHE + ĐỌC)' : 'ĐIỂM TRẮC NGHIỆM'}</div></div><FileCheck2 color="var(--primary)" /></div>
-        <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep ? vstepOverallDisplay : (student.total_score ?? '-')) : '-'}</div><div className="stat-label">{isVstep ? 'ĐIỂM OVERALL VSTEP' : 'TỔNG ĐIỂM'}</div></div><CheckCircle2 color="var(--success)" /></div>
+        <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep && totalObjectiveQuestions ? `${student.objective_score ?? 0}/${totalObjectiveQuestions}` : (isToeic && (skillScores.Listening?.score != null || skillScores.Reading?.score != null) ? `${student.objective_score ?? 0}/990` : (student.objective_score ?? 0))) : '-'}</div><div className="stat-label">{isVstep ? 'TRẮC NGHIỆM (NGHE + ĐỌC)' : isToeic ? 'ĐIỂM ETS (NGHE + ĐỌC)' : 'ĐIỂM TRẮC NGHIỆM'}</div></div><FileCheck2 color="var(--primary)" /></div>
+        <div className="stat-card"><div><div className="stat-value">{showResult ? (isVstep ? vstepOverallDisplay : (isToeic && detail?.format_code === 'TOEIC_LR' && (skillScores.Listening?.score != null || skillScores.Reading?.score != null) ? `${student.total_score ?? '-'}/990` : (student.total_score ?? '-'))) : '-'}</div><div className="stat-label">{isVstep ? 'ĐIỂM OVERALL VSTEP' : isToeic ? 'TỔNG ĐIỂM TOEIC' : 'TỔNG ĐIỂM'}</div></div><CheckCircle2 color="var(--success)" /></div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span>Trạng thái:</span>
@@ -304,13 +314,15 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
               return (
               <tr key={skill}>
                 <td>{skill}</td>
-                <td>{skillScore != null ? (isVstep ? `${skillScore}/10` : skillScore) : '-'}</td>
+                <td>{skillScore != null ? (isVstep ? `${skillScore}/10` : (isToeic && (skill === 'Listening' || skill === 'Reading') ? `${skillScore}/495` : skillScore)) : '-'}</td>
                 <td>{val?.correct !== undefined ? `${val.correct}/${val.total}` : '-'}</td>
                 {/* #6: Show Writing Task1/Task2 breakdown for VSTEP */}
                 <td style={{ fontSize: 12, color: 'var(--gray-500)' }}>
                   {skill === 'Writing' && val?.task1Score !== undefined
                     ? `Task 1: ${val.task1Score}/10 × 1/3 + Task 2: ${val.task2Score}/10 × 2/3`
-                    : (isVstep && val?.correct !== undefined ? `Quy đổi thang 10 từ ${val.correct}/${val.total} câu đúng` : '')}
+                    : (isVstep && val?.correct !== undefined
+                      ? `Quy đổi thang 10 từ ${val.correct}/${val.total} câu đúng`
+                      : (isToeic && val?.correct !== undefined ? `Quy đổi thang ETS (5-495) từ ${val.correct}/${val.total} câu đúng` : ''))}
                 </td>
               </tr>
               );
@@ -358,6 +370,7 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
               questions={activeSkill === 'Listening' ? listeningQuestions : readingQuestions}
               answersByQuestion={answersByQuestion}
               score10={activeSkill === 'Listening' ? skillScores.Listening?.score10 : skillScores.Reading?.score10}
+              etsScore={isToeic ? (activeSkill === 'Listening' ? skillScores.Listening?.score : skillScores.Reading?.score) : null}
               isVstep={isVstep}
             />
           ) : (
@@ -472,6 +485,8 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
   }, [questions, answersByQuestion, aiGradingsByQuestion, student]);
 
   const isVstep = isVstepExam(detail);
+  const isToeic = isToeicExam(detail);
+  const studentSkillScores = student?.skill_score_breakdown || {};
   const computed = useMemo(() => reviewPreview(questions, scores, student), [questions, scores, student]);
 
   const objectiveCorrectCount = (qs: any[]) => qs.filter((q) => {
@@ -495,13 +510,21 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
       key: 'Listening' as const,
       label: 'Nghe',
       sub: `${listeningCorrect}/${listeningQuestions.length} câu đúng`,
-      value: isVstep ? (computed.listeningScore ?? '-') : `${listeningCorrect}/${listeningQuestions.length}`,
+      value: isVstep
+        ? (computed.listeningScore ?? '-')
+        : (isToeic && studentSkillScores.Listening?.score != null
+          ? `${studentSkillScores.Listening.score}/495`
+          : `${listeningCorrect}/${listeningQuestions.length}`),
     }] : []),
     ...(readingQuestions.length ? [{
       key: 'Reading' as const,
       label: 'Đọc',
       sub: `${readingCorrect}/${readingQuestions.length} câu đúng`,
-      value: isVstep ? (computed.readingScore ?? '-') : `${readingCorrect}/${readingQuestions.length}`,
+      value: isVstep
+        ? (computed.readingScore ?? '-')
+        : (isToeic && studentSkillScores.Reading?.score != null
+          ? `${studentSkillScores.Reading.score}/495`
+          : `${readingCorrect}/${readingQuestions.length}`),
     }] : []),
     ...(writingQuestions.length ? [{
       key: 'Writing' as const,
@@ -623,6 +646,7 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
             questions={activeSkill === 'Listening' ? listeningQuestions : readingQuestions}
             answersByQuestion={answersByQuestion}
             score10={activeSkill === 'Listening' ? computed.listeningScore : computed.readingScore}
+            etsScore={isToeic ? (activeSkill === 'Listening' ? studentSkillScores.Listening?.score : studentSkillScores.Reading?.score) : null}
             isVstep={isVstep}
           />
         ) : activeManualQuestions.length === 0 ? (
@@ -1005,8 +1029,8 @@ export default function MockExamsPage() {
                         <td>{s.email}</td>
                         <td><StatusBadge status={s.status} /></td>
                         <td>{s.latest_attempt_no || '-'}</td>
-                        <td>{isVstepExam(detail) && (s.skill_score_breakdown?.Listening || s.skill_score_breakdown?.Reading)
-                          ? `Nghe: ${s.skill_score_breakdown?.Listening?.score10 ?? '-'} · Đọc: ${s.skill_score_breakdown?.Reading?.score10 ?? '-'}`
+                        <td>{(isVstepExam(detail) || isToeicExam(detail)) && (s.skill_score_breakdown?.Listening || s.skill_score_breakdown?.Reading)
+                          ? `Nghe: ${isVstepExam(detail) ? (s.skill_score_breakdown?.Listening?.score10 ?? '-') : (s.skill_score_breakdown?.Listening?.score ?? '-')} · Đọc: ${isVstepExam(detail) ? (s.skill_score_breakdown?.Reading?.score10 ?? '-') : (s.skill_score_breakdown?.Reading?.score ?? '-')}`
                           : (s.objective_score ?? '-')}</td>
                         <td>{isVstepExam(detail) && (s.skill_score_breakdown?.Writing || s.skill_score_breakdown?.Speaking)
                           ? `Viết: ${s.skill_score_breakdown?.Writing?.score10 ?? '-'} · Nói: ${s.skill_score_breakdown?.Speaking?.score10 ?? '-'}`
