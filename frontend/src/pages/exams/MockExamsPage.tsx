@@ -187,15 +187,68 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
   const skillScores = student?.skill_score_breakdown || {};
   const isSubmittedOrGraded = ['submitted', 'graded'].includes(student?.status);
   const showResult = detail?.show_result !== false && student?.status === 'graded' && (!!student?.published_at || student?.grading_status === 'not_required');
-  const answersByQuestion = new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a]));
-  const gradingsByQuestion = new Map<number, any>((student?.ai_gradings || []).map((a: any) => [Number(a.question_id), a]));
-  const manualQuestions = (detail?.questions || []).filter(isManualQuestion);
+  const answersByQuestion = useMemo(() => new Map<number, any>((student?.answers || []).map((a: any) => [Number(a.question_id), a])), [student]);
+  const gradingsByQuestion = useMemo(() => new Map<number, any>((student?.ai_gradings || []).map((a: any) => [Number(a.question_id), a])), [student]);
+  const allQuestions = useMemo(() => detail?.questions || [], [detail]);
+  const listeningQuestions = useMemo(() => allQuestions.filter((q: any) => q.skill === 'Listening'), [allQuestions]);
+  const readingQuestions = useMemo(() => allQuestions.filter((q: any) => q.skill === 'Reading'), [allQuestions]);
+  const writingQuestions = useMemo(() => allQuestions.filter(isWritingQuestion), [allQuestions]);
+  const speakingQuestions = useMemo(() => allQuestions.filter((q: any) => !isWritingQuestion(q) && isManualQuestion(q)), [allQuestions]);
+
+  const defaultSkill = useMemo<'Listening' | 'Reading' | 'Writing' | 'Speaking'>(() => {
+    if (listeningQuestions.length) return 'Listening';
+    if (readingQuestions.length) return 'Reading';
+    if (writingQuestions.length) return 'Writing';
+    if (speakingQuestions.length) return 'Speaking';
+    return 'Listening';
+  }, [listeningQuestions.length, readingQuestions.length, writingQuestions.length, speakingQuestions.length]);
+  const [activeSkill, setActiveSkill] = useState<'Listening' | 'Reading' | 'Writing' | 'Speaking'>(defaultSkill);
+  useEffect(() => { setActiveSkill(defaultSkill); }, [defaultSkill, detail?.id]);
+
   const totalObjectiveQuestions = (Number(skillScores.Listening?.total || 0) + Number(skillScores.Reading?.total || 0)) || null;
   const vstepOverallDisplay = student?.overall_score != null
     ? `${student.overall_score}/10`
     : (['Listening', 'Reading', 'Writing', 'Speaking'].every((k) => skillScores[k]?.score10 != null)
       ? `${student?.total_score ?? '-'}/10`
       : 'Chưa đủ 4 kỹ năng');
+
+  const countCorrect = (qs: any[]) => qs.filter((q) => {
+    const ans = answersByQuestion.get(Number(q.id));
+    if (!ans) return false;
+    if (ans.is_correct === true) return true;
+    const selectedId = Number(ans.selected_option_id || 0);
+    const matched = (q.options || []).find((o: any) => Number(o.id) === selectedId);
+    return !!(matched && (matched.isCorrect || matched.is_correct));
+  }).length;
+
+  const skillTabs = [
+    ...(listeningQuestions.length ? [{
+      key: 'Listening' as const,
+      label: 'Nghe',
+      sub: `${countCorrect(listeningQuestions)}/${listeningQuestions.length} câu đúng`,
+      value: isVstep ? (skillScores.Listening?.score10 ?? '-') : `${countCorrect(listeningQuestions)}/${listeningQuestions.length}`,
+    }] : []),
+    ...(readingQuestions.length ? [{
+      key: 'Reading' as const,
+      label: 'Đọc',
+      sub: `${countCorrect(readingQuestions)}/${readingQuestions.length} câu đúng`,
+      value: isVstep ? (skillScores.Reading?.score10 ?? '-') : `${countCorrect(readingQuestions)}/${readingQuestions.length}`,
+    }] : []),
+    ...(writingQuestions.length ? [{
+      key: 'Writing' as const,
+      label: 'Viết',
+      sub: `${writingQuestions.length} bài viết`,
+      value: skillScores.Writing?.score10 ?? '-',
+    }] : []),
+    ...(speakingQuestions.length ? [{
+      key: 'Speaking' as const,
+      label: 'Nói',
+      sub: `${speakingQuestions.length} phần nói`,
+      value: skillScores.Speaking?.score10 ?? '-',
+    }] : []),
+  ];
+
+  const activeManualQuestions = activeSkill === 'Writing' ? writingQuestions : activeSkill === 'Speaking' ? speakingQuestions : [];
 
   if (!student) return <EmptyState message="Không tìm thấy bài thi của bạn" />;
 
@@ -265,37 +318,78 @@ function StudentResultPanel({ detail, student, onTakeExam }: { detail: any; stud
           </table>
         </div>
       )}
-      {showResult && manualQuestions.length > 0 && (
-        <div>
-          <h4 style={{ marginBottom: 10 }}>Chi tiết Writing/Speaking</h4>
-          <div style={{ display: 'grid', gap: 10 }}>
-            {manualQuestions.map((q: any, idx: number) => {
-              const ans: any = answersByQuestion.get(Number(q.id));
-              return <div key={q.id} style={{ border: '1px solid var(--gray-200)', borderRadius: 12, padding: 12 }}>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}><Badge variant="gray">Câu {idx + 1}</Badge><Badge variant="purple">{q.skill}</Badge><span style={{ fontSize: 12, color: 'var(--gray-500)' }}>{q.part}</span></div>
-                <div style={{ fontWeight: 600, marginBottom: 6 }}>{q.question_text}</div>
-                {ans?.answer_text && <div style={{ whiteSpace: 'pre-wrap', marginBottom: 8 }}><b>Bài làm:</b><br />{ans.answer_text}</div>}
-                {ans?.recording_url && <SecureAudio src={ans.recording_url} />}
-                <div><b>Điểm:</b> {ans?.score ?? 0}</div>
-                {getAnswerFeedback(ans) && <div style={{ marginTop: 6 }}><b>Nhận xét câu này:</b> {getAnswerFeedback(ans)}</div>}
-                {gradingsByQuestion.get(Number(q.id))?.achievement_percent != null && (
-                  <div style={{ marginTop: 6 }}><b>Mức độ đạt được:</b> {gradingsByQuestion.get(Number(q.id))?.achievement_percent}%</div>
-                )}
-                {gradingsByQuestion.get(Number(q.id))?.improvement_notes && (
-                  <div style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}><b>Cần cải thiện:</b><br />{gradingsByQuestion.get(Number(q.id))?.improvement_notes}</div>
-                )}
-                {((gradingsByQuestion.get(Number(q.id))?.criteria_scores || []) as any[]).length > 0 && (
-                  <div className="table-container" style={{ marginTop: 10 }}>
-                    <table><thead><tr><th>Tiêu chí</th><th>Điểm</th><th>Nhận xét</th></tr></thead><tbody>
-                      {(gradingsByQuestion.get(Number(q.id))?.criteria_scores || []).map((criterion: any) => (
-                        <tr key={criterion.code}><td>{criterionLabel(criterion)}</td><td>{criterion.score}/10</td><td>{criterion.feedback || '-'}</td></tr>
-                      ))}
-                    </tbody></table>
+      {showResult && skillTabs.length > 0 && (
+        <div style={{ display: 'grid', gap: 12 }}>
+          <h4 style={{ margin: 0 }}>Xem lại bài làm</h4>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
+            {skillTabs.map((tab) => {
+              const active = activeSkill === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveSkill(tab.key)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 14px',
+                    borderRadius: 12,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                    border: active ? '2px solid var(--primary)' : '1px solid var(--gray-200)',
+                    background: active ? '#eff6ff' : '#fff',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 15, color: active ? 'var(--primary)' : 'var(--gray-900)' }}>{tab.label}</div>
+                    <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 2 }}>{tab.sub}</div>
                   </div>
-                )}
-              </div>;
+                  <div style={{ fontWeight: 800, fontSize: 18, color: active ? 'var(--primary)' : 'var(--gray-800)' }}>{tab.value}</div>
+                </button>
+              );
             })}
           </div>
+
+          {(activeSkill === 'Listening' || activeSkill === 'Reading') ? (
+            <ObjectiveSkillReviewPanel
+              skill={activeSkill}
+              questions={activeSkill === 'Listening' ? listeningQuestions : readingQuestions}
+              answersByQuestion={answersByQuestion}
+              score10={activeSkill === 'Listening' ? skillScores.Listening?.score10 : skillScores.Reading?.score10}
+              isVstep={isVstep}
+            />
+          ) : (
+            <div style={{ display: 'grid', gap: 10 }}>
+              {activeManualQuestions.map((q: any, idx: number) => {
+                const ans: any = answersByQuestion.get(Number(q.id));
+                return <div key={q.id} style={{ border: '1px solid var(--gray-200)', borderRadius: 12, padding: 12 }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}><Badge variant="gray">Câu {idx + 1}</Badge><Badge variant="purple">{q.skill}</Badge><span style={{ fontSize: 12, color: 'var(--gray-500)' }}>{q.part}</span></div>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>{q.question_text}</div>
+                  {ans?.answer_text && <div style={{ whiteSpace: 'pre-wrap', marginBottom: 8 }}><b>Bài làm:</b><br />{ans.answer_text}</div>}
+                  {ans?.recording_url && <SecureAudio src={ans.recording_url} />}
+                  <div><b>Điểm:</b> {ans?.score ?? 0}</div>
+                  {getAnswerFeedback(ans) && <div style={{ marginTop: 6 }}><b>Nhận xét câu này:</b> {getAnswerFeedback(ans)}</div>}
+                  {gradingsByQuestion.get(Number(q.id))?.achievement_percent != null && (
+                    <div style={{ marginTop: 6 }}><b>Mức độ đạt được:</b> {gradingsByQuestion.get(Number(q.id))?.achievement_percent}%</div>
+                  )}
+                  {gradingsByQuestion.get(Number(q.id))?.improvement_notes && (
+                    <div style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}><b>Cần cải thiện:</b><br />{gradingsByQuestion.get(Number(q.id))?.improvement_notes}</div>
+                  )}
+                  {((gradingsByQuestion.get(Number(q.id))?.criteria_scores || []) as any[]).length > 0 && (
+                    <div className="table-container" style={{ marginTop: 10 }}>
+                      <table><thead><tr><th>Tiêu chí</th><th>Điểm</th><th>Nhận xét</th></tr></thead><tbody>
+                        {(gradingsByQuestion.get(Number(q.id))?.criteria_scores || []).map((criterion: any) => (
+                          <tr key={criterion.code}><td>{criterionLabel(criterion)}</td><td>{criterion.score}/10</td><td>{criterion.feedback || '-'}</td></tr>
+                        ))}
+                      </tbody></table>
+                    </div>
+                  )}
+                </div>;
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -455,22 +549,28 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
     }
   };
 
+  const hasManualQuestions = questions.length > 0;
+
   return (
-    <Modal title={`Chấm bài - ${student?.full_name || ''}`} size="2xl" onClose={onClose} footer={
+    <Modal title={`${hasManualQuestions ? 'Chấm bài' : 'Xem bài làm'} - ${student?.full_name || ''}`} size="2xl" onClose={onClose} footer={
       <>
-        {onRegrade && (
+        {hasManualQuestions && onRegrade && (
           <button className="btn btn-secondary" onClick={onRegrade} disabled={saving || regrading}>
             <RotateCcw size={14} /> {regrading ? 'Đang gửi yêu cầu...' : 'Chấm lại AI'}
           </button>
         )}
         <button className="btn btn-secondary" onClick={onClose}>Đóng</button>
-        <button className="btn btn-primary" onClick={save} disabled={saving || regrading}>
-          <Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu điểm'}
-        </button>
+        {hasManualQuestions && (
+          <button className="btn btn-primary" onClick={save} disabled={saving || regrading}>
+            <Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu điểm'}
+          </button>
+        )}
       </>
     }>
       <div style={{ display: 'grid', gap: 14 }}>
-        <div className="alert alert-info"><Bot size={16} /> Điểm AI là bản nháp. Teacher/Admin cần kiểm tra từng tiêu chí và bấm Lưu duyệt trước khi công bố.</div>
+        {hasManualQuestions && (
+          <div className="alert alert-info"><Bot size={16} /> Điểm AI là bản nháp. Teacher/Admin cần kiểm tra từng tiêu chí và bấm Lưu duyệt trước khi công bố.</div>
+        )}
 
         {/* Horizontal skill tabs + Overall summary */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
@@ -604,29 +704,33 @@ function GradingModal({ detail, student, onClose, onSuccess, onRegrade, regradin
           );
         })}
 
-        <div className="form-group">
-          <label className="form-label">Nhận xét tổng bài</label>
-          <textarea className="form-textarea" rows={3} value={generalFeedback} onChange={e => setGeneralFeedback(e.target.value)} placeholder="Nhận xét chung hiển thị cho học viên sau khi chấm xong" />
-        </div>
+        {hasManualQuestions && (
+          <>
+            <div className="form-group">
+              <label className="form-label">Nhận xét tổng bài</label>
+              <textarea className="form-textarea" rows={3} value={generalFeedback} onChange={e => setGeneralFeedback(e.target.value)} placeholder="Nhận xét chung hiển thị cho học viên sau khi chấm xong" />
+            </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {/* #6: Show VSTEP Writing Task1/Task2 breakdown in grading summary */}
-          {computed.skillScores.Writing?.task1Score !== undefined ? (
-            <>
-              <Badge variant="blue">Writing Task 1: {computed.skillScores.Writing.task1Score}/10</Badge>
-              <Badge variant="blue">Writing Task 2: {computed.skillScores.Writing.task2Score}/10</Badge>
-              <Badge variant="orange">Writing Tổng (Task 1 × 1/3 + Task 2 × 2/3): {computed.skillScores.Writing.score10}/10</Badge>
-            </>
-          ) : (
-            <Badge variant="blue">Writing: {computed.skillScores.Writing?.score10 ?? '-'}</Badge>
-          )}
-          <Badge variant="purple">Speaking: {computed.skillScores.Speaking?.score10 ?? '-'}{isVstep && computed.skillScores.Speaking?.score10 != null ? '/10' : ''}</Badge>
-          {isVstep ? (
-            <Badge variant="green">Overall VSTEP dự kiến: {computed.overallScore != null ? `${computed.overallScore}/10` : 'Chưa đủ 4 kỹ năng'}</Badge>
-          ) : (
-            <Badge variant="green">Manual total: {computed.manualScore}</Badge>
-          )}
-        </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {/* #6: Show VSTEP Writing Task1/Task2 breakdown in grading summary */}
+              {computed.skillScores.Writing?.task1Score !== undefined ? (
+                <>
+                  <Badge variant="blue">Writing Task 1: {computed.skillScores.Writing.task1Score}/10</Badge>
+                  <Badge variant="blue">Writing Task 2: {computed.skillScores.Writing.task2Score}/10</Badge>
+                  <Badge variant="orange">Writing Tổng (Task 1 × 1/3 + Task 2 × 2/3): {computed.skillScores.Writing.score10}/10</Badge>
+                </>
+              ) : (
+                <Badge variant="blue">Writing: {computed.skillScores.Writing?.score10 ?? '-'}</Badge>
+              )}
+              <Badge variant="purple">Speaking: {computed.skillScores.Speaking?.score10 ?? '-'}{isVstep && computed.skillScores.Speaking?.score10 != null ? '/10' : ''}</Badge>
+              {isVstep ? (
+                <Badge variant="green">Overall VSTEP dự kiến: {computed.overallScore != null ? `${computed.overallScore}/10` : 'Chưa đủ 4 kỹ năng'}</Badge>
+              ) : (
+                <Badge variant="green">Manual total: {computed.manualScore}</Badge>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </Modal>
   );
@@ -868,7 +972,7 @@ export default function MockExamsPage() {
       {showAdd && canManage && <MockExamForm onClose={() => setShowAdd(false)} onSuccess={load} />}
       {editing && canManage && <MockExamForm initial={editing} onClose={() => setEditing(null)} onSuccess={load} />}
       {detail && (
-        <Modal title={isStudent ? `Chi tiết kỳ thi - ${detail.title}` : `Danh sách học viên - ${detail.title}`} size={isStudent ? 'lg' : 'xl'} onClose={() => setDetail(null)}>
+        <Modal title={isStudent ? `Chi tiết kỳ thi - ${detail.title}` : `Danh sách học viên - ${detail.title}`} size={isStudent ? (['submitted', 'graded'].includes(currentStudent?.status) ? '2xl' : 'lg') : 'xl'} onClose={() => setDetail(null)}>
           {isStudent ? (
             <StudentResultPanel
               detail={detail}
@@ -922,6 +1026,9 @@ export default function MockExamsPage() {
                           )}
                           {['pending_manual', 'ai_failed'].includes(gradingStatus) && (
                             <button className="btn btn-secondary btn-sm" onClick={() => setGradingStudent(s)}><FileCheck2 size={12} /> Chấm thủ công</button>
+                          )}
+                          {gradingStatus === 'not_required' && (
+                            <button className="btn btn-secondary btn-sm" onClick={() => setGradingStudent(s)}><Eye size={12} /> Xem bài làm</button>
                           )}
                           {gradingStatus === 'reviewed' && (
                             <button className="btn btn-primary btn-sm" disabled={publishingFor === s.id} onClick={() => publishGrade(s)}><Send size={12} /> {publishingFor === s.id ? 'Đang công bố...' : 'Công bố'}</button>
